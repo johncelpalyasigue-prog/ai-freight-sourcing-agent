@@ -1,5 +1,6 @@
 import asyncio
 import base64
+import hashlib
 import hmac
 import os
 from contextlib import asynccontextmanager
@@ -18,9 +19,20 @@ from app.services.scheduler import start_scheduler, stop_scheduler
 FRONTEND_DIST = Path(__file__).resolve().parents[2] / "frontend" / "dist"
 
 
-def _check_basic_auth(auth_header: str | None) -> bool:
+def _auth_cookie_token() -> str:
+    pw = (os.environ.get("DASHBOARD_PASSWORD") or "").strip()
+    user = (os.environ.get("DASHBOARD_USER") or "admin").strip()
+    if not pw:
+        return ""
+    return hmac.new(pw.encode("utf-8"), f"freight-vnc:{user}".encode("utf-8"), hashlib.sha256).hexdigest()
+
+
+def _check_basic_auth(auth_header: str | None, cookie_val: str | None = None) -> bool:
     pw = (os.environ.get("DASHBOARD_PASSWORD") or "").strip()
     if not pw:
+        return True
+    expected_cookie = _auth_cookie_token()
+    if cookie_val and expected_cookie and hmac.compare_digest(cookie_val, expected_cookie):
         return True
     user = (os.environ.get("DASHBOARD_USER") or "admin").strip()
     if not auth_header or not auth_header.lower().startswith("basic "):
@@ -55,20 +67,34 @@ app = FastAPI(
 
 @app.middleware("http")
 async def optional_dashboard_auth(request: Request, call_next):
-    """Protects public Railway deployment with HTTP Basic Auth when DASHBOARD_PASSWORD is set (internal localhost scripts bypass)."""
+    """Protects public Railway deployment with HTTP Basic Auth + HttpOnly cookie (for Brave/Chrome WebSocket noVNC)."""
     pw = (os.environ.get("DASHBOARD_PASSWORD") or "").strip()
+    set_cookie = False
     if pw:
         path = request.url.path
         client_host = request.client.host if request.client else ""
         is_local = client_host in ("127.0.0.1", "::1", "localhost") and not request.headers.get("x-forwarded-for")
         if path != "/api/health" and not is_local:
-            if not _check_basic_auth(request.headers.get("authorization")):
+            cookie_val = request.cookies.get("freight_auth")
+            if not _check_basic_auth(request.headers.get("authorization"), cookie_val):
                 return Response(
                     content="Authentication required",
                     status_code=401,
                     headers={"WWW-Authenticate": 'Basic realm="FreightAgent PH"'},
                 )
-    return await call_next(request)
+            if not cookie_val:
+                set_cookie = True
+    response = await call_next(request)
+    if set_cookie:
+        response.set_cookie(
+            key="freight_auth",
+            value=_auth_cookie_token(),
+            httponly=True,
+            samesite="lax",
+            secure=(request.url.scheme == "https" or request.headers.get("x-forwarded-proto") == "https"),
+            max_age=60 * 60 * 24 * 7,
+        )
+    return response
 
 
 app.add_middleware(
@@ -98,7 +124,7 @@ if os.environ.get("ENABLE_VNC_PROXY") == "1":
 
     @app.websocket("/vnc/websockify")
     async def vnc_websockify_proxy(ws: WebSocket):
-        if not _check_basic_auth(ws.headers.get("authorization")):
+        if not _check_basic_auth(ws.headers.get("authorization"), ws.cookies.get("freight_auth")):
             await ws.close(code=1008)
             return
         subprotocols = ws.headers.get("sec-websocket-protocol")
