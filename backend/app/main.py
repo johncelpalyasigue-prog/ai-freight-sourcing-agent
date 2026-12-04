@@ -123,6 +123,7 @@ if os.environ.get("ENABLE_VNC_PROXY") == "1":
     VNC_WS_UPSTREAM = VNC_UPSTREAM.replace("http://", "ws://").replace("https://", "wss://")
 
     @app.websocket("/vnc/websockify")
+    @app.websocket("/vnc/vnc/websockify")
     async def vnc_websockify_proxy(ws: WebSocket):
         if not _check_basic_auth(ws.headers.get("authorization"), ws.cookies.get("freight_auth")):
             await ws.close(code=1008)
@@ -167,7 +168,7 @@ if os.environ.get("ENABLE_VNC_PROXY") == "1":
     @app.get("/vnc")
     @app.get("/vnc/")
     async def vnc_redirect():
-        return Response(status_code=302, headers={"Location": "/vnc/vnc.html?path=vnc/websockify&autoconnect=true&resize=scale"})
+        return Response(status_code=302, headers={"Location": "/vnc/vnc.html?path=websockify&autoconnect=true&resize=scale"})
 
     @app.get("/vnc/{vnc_path:path}")
     async def vnc_http_proxy(vnc_path: str, request: Request):
