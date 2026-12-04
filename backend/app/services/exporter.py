@@ -1,0 +1,213 @@
+import csv
+import io
+import json
+from typing import Sequence
+import openpyxl
+from openpyxl.styles import Alignment, Font, PatternFill
+from sqlalchemy import inspect as sa_inspect
+from app.models import Forwarder, ForwarderState
+
+FILL_HEADER = PatternFill(start_color="1E293B", end_color="1E293B", fill_type="solid")
+FONT_HEADER = Font(color="FFFFFF", bold=True, size=10)
+FILL_GREEN = PatternFill(start_color="DCFCE7", end_color="DCFCE7", fill_type="solid")
+FILL_YELLOW = PatternFill(start_color="FEF9C3", end_color="FEF9C3", fill_type="solid")
+FILL_RED = PatternFill(start_color="FEE2E2", end_color="FEE2E2", fill_type="solid")
+
+EXPORT_COLUMNS = [
+    "Company Name",
+    "Source Channel",
+    "Status",
+    "Compliance Score",
+    "Google Rating",
+    "Verified Maps Address",
+    "Email",
+    "Phone",
+    "WhatsApp",
+    "WeChat",
+    "Telegram",
+    "LCL Rate / CBM",
+    "Min CBM",
+    "Pro-Rata",
+    "Airfreight Rate / kg",
+    "Air Vol Divisor",
+    "FCL 20ft Rate",
+    "FCL 40ft / 40HQ Rate",
+    "Containers / Week",
+    "LCL Transit Days",
+    "Air Transit Days",
+    "Fragile Tape",
+    "DDP to Baesa QC",
+    "COD (Delivery First)",
+    "China Warehouse Address",
+    "China Contact",
+    "PH Warehouse Address",
+    "PH Contact Person",
+    "PH Contact Number",
+    "AI Summary (EN)",
+    "Quote Evidence / Source",
+    "Website",
+]
+
+COL_FLAG_MAP = {
+    14: "lcl_pro_rata",
+    22: "fragile_tape",
+    23: "ddp",
+    24: "cod",
+}
+
+
+def _extract_quote_evidence(fwd: Forwarder) -> str:
+    """Builds a concise audit trail (attached rate-card filenames + latest inbound quote snippet)."""
+    try:
+        state = sa_inspect(fwd)
+        if "messages" in state.unloaded:
+            return ""
+        msgs = list(fwd.messages or [])
+    except Exception:
+        msgs = list(getattr(fwd, "messages", None) or [])
+
+    inbound = [m for m in msgs if getattr(m, "direction", "") == "inbound"]
+    if not inbound:
+        return ""
+    attachments: list[str] = []
+    for m in inbound:
+        raw_att = getattr(m, "attachments_json", None) or "[]"
+        try:
+            for item in json.loads(raw_att):
+                fn = (item.get("filename") or "").strip()
+                if fn and fn not in attachments:
+                    attachments.append(fn)
+        except Exception:
+            pass
+    latest = inbound[-1]
+    snippet = (getattr(latest, "body_english", None) or getattr(latest, "body_original", None) or "").strip()
+    snippet = " ".join(snippet.split())[:180]
+    parts: list[str] = []
+    if attachments:
+        parts.append(f"Files: {', '.join(attachments[:3])}")
+    if snippet:
+        parts.append(f"Latest reply: \"{snippet}\"")
+    return " | ".join(parts)
+
+
+def _row_values(fwd: Forwarder) -> tuple[list[str], dict[str, str]]:
+    q = fwd.quote
+    flags = json.loads(q.flags_json) if (q and q.flags_json) else {}
+    phones = json.loads(fwd.phone_numbers_json) if fwd.phone_numbers_json else []
+    rating_str = (
+        f"{fwd.google_rating:.1f} ({fwd.google_reviews_count or 0} reviews)"
+        if fwd.google_rating is not None
+        else ""
+    )
+    vals = [
+        fwd.company_name,
+        fwd.source or "",
+        fwd.state,
+        str(q.compliance_score if q else 0),
+        rating_str,
+        fwd.maps_address or "",
+        fwd.primary_email or "",
+        phones[0] if phones else "",
+        fwd.whatsapp_number or "",
+        fwd.wechat_id or "",
+        fwd.telegram_handle or "",
+        (q.lcl_rate_per_cbm or "") if q else "",
+        (q.lcl_min_cbm or "") if q else "",
+        (q.lcl_pro_rata_status or "unknown") if q else "unknown",
+        (q.air_rate_per_kg or "") if q else "",
+        (q.air_volumetric_divisor or "") if q else "",
+        (q.fcl_20ft_rate or "") if q else "",
+        " / ".join(x for x in [(q.fcl_40ft_rate or ""), (q.fcl_40hq_rate or "")] if x) if q else "",
+        (q.containers_per_week or "") if q else "",
+        (q.lcl_transit_days or "") if q else "",
+        (q.air_transit_days or "") if q else "",
+        (q.fragile_tape_status or "unknown") if q else "unknown",
+        (q.ddp_to_hc_status or "unknown") if q else "unknown",
+        (q.cod_delivery_first_status or "unknown") if q else "unknown",
+        (q.china_warehouse_address or "") if q else "",
+        f"{q.china_contact_person or ''} {q.china_contact_number or ''}".strip() if q else "",
+        (q.ph_warehouse_address or "") if q else "",
+        (q.ph_contact_person or "") if q else "",
+        (q.ph_contact_number or "") if q else "",
+        (q.ai_summary_en or "") if q else "",
+        _extract_quote_evidence(fwd),
+        fwd.website_url or "",
+    ]
+    return vals, flags
+
+
+def _flag_fill(flag: str | None) -> PatternFill | None:
+    if flag == "green":
+        return FILL_GREEN
+    if flag == "yellow":
+        return FILL_YELLOW
+    if flag == "red":
+        return FILL_RED
+    return None
+
+
+def _populate_sheet(ws, rows: Sequence[Forwarder]) -> None:
+    ws.append(EXPORT_COLUMNS)
+    for col_idx in range(1, len(EXPORT_COLUMNS) + 1):
+        cell = ws.cell(row=1, column=col_idx)
+        cell.fill = FILL_HEADER
+        cell.font = FONT_HEADER
+        cell.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+
+    for row_idx, fwd in enumerate(rows, start=2):
+        vals, flags = _row_values(fwd)
+        ws.append(vals)
+        for col_idx in range(1, len(EXPORT_COLUMNS) + 1):
+            c = ws.cell(row=row_idx, column=col_idx)
+            c.alignment = Alignment(vertical="top", wrap_text=True)
+            flag_key = COL_FLAG_MAP.get(col_idx)
+            if flag_key:
+                fill = _flag_fill(flags.get(flag_key))
+                if fill:
+                    c.fill = fill
+
+    ws.freeze_panes = "B2"
+    ws.auto_filter.ref = ws.dimensions
+
+    for col in ws.columns:
+        max_len = 12
+        col_letter = col[0].column_letter
+        for cell in col:
+            val_len = len(str(cell.value or ""))
+            if val_len > max_len:
+                max_len = val_len
+        ws.column_dimensions[col_letter].width = min(max_len + 4, 44)
+
+
+def _is_excluded(fwd: Forwarder) -> bool:
+    return fwd.state in (ForwarderState.DISQUALIFIED_HARD, "DISQUALIFIED")
+
+
+def generate_excel_bytes(forwarders: Sequence[Forwarder]) -> bytes:
+    wb = openpyxl.Workbook()
+    active = [f for f in forwarders if not _is_excluded(f)]
+    excluded = [f for f in forwarders if _is_excluded(f)]
+
+    ws_active = wb.active
+    ws_active.title = "Active Forwarder Comparison"
+    _populate_sheet(ws_active, active)
+
+    if excluded:
+        ws_excl = wb.create_sheet(title="Excluded or Disqualified")
+        _populate_sheet(ws_excl, excluded)
+
+    buf = io.BytesIO()
+    wb.save(buf)
+    return buf.getvalue()
+
+
+def generate_csv_bytes(forwarders: Sequence[Forwarder]) -> bytes:
+    active = [f for f in forwarders if not _is_excluded(f)]
+    rows = active if active else list(forwarders)
+    buf = io.StringIO()
+    writer = csv.writer(buf)
+    writer.writerow(EXPORT_COLUMNS)
+    for fwd in rows:
+        vals, _ = _row_values(fwd)
+        writer.writerow(vals)
+    return buf.getvalue().encode("utf-8-sig")

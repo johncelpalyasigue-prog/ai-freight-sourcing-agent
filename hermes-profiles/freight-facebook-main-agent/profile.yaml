@@ -1,0 +1,8 @@
+description: Persistent coordinator for temporary Facebook Group Airfreight/LCL/FCL discovery & chatter sub-agents
+description_auto: false
+ui_meta:
+  hermes-bots:
+    sectionId: sec-freight-automation
+    sectionName: Freight Automation
+_ui_meta_revisions:
+  hermes-bots: 1

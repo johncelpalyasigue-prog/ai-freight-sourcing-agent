@@ -1,0 +1,409 @@
+from datetime import datetime, timedelta, timezone
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import selectinload
+from app.api.serializers import serialize_forwarder, serialize_message, serialize_quote
+from app.database import get_db
+from app.models import Forwarder, ForwarderState, Message
+from app.schemas import (
+    AssistedDraftResponse,
+    BulkQueueRequest,
+    ForwarderCreate,
+    ForwarderDetailOut,
+    ForwarderOut,
+    ForwarderUpdate,
+    ManualEmailSendRequest,
+    MessageOut,
+    QuoteOut,
+    QuoteUpdate,
+)
+from app.services.attachments import save_attachment_bytes
+from app.services.bootstrap import get_or_create_active_campaign, get_or_create_settings
+from app.services.discovery import extract_root_domain
+from app.services.email_engine import send_email_message
+from app.services.llm_client import generate_contextual_reply_with_llm
+from app.services.state_machine import (
+    generate_assisted_draft,
+    get_or_create_quote,
+    process_inbound_reply,
+    refresh_quote_metrics,
+    send_initial_email_outreach,
+)
+
+router = APIRouter(prefix="/api/forwarders", tags=["forwarders"])
+
+
+@router.get("", response_model=list[ForwarderOut])
+async def list_forwarders(
+    state: str | None = Query(None),
+    search: str | None = Query(None),
+    sort_by: str = Query("score"),
+    db: AsyncSession = Depends(get_db),
+):
+    stmt = select(Forwarder).options(selectinload(Forwarder.quote), selectinload(Forwarder.messages))
+    if state and state != "ALL":
+        stmt = stmt.where(Forwarder.state == state)
+    res = await db.execute(stmt.order_by(Forwarder.updated_at.desc()))
+    items = list(res.scalars().all())
+
+    if search:
+        s = search.strip().lower()
+        items = [
+            f
+            for f in items
+            if s in (f.company_name or "").lower()
+            or s in (f.primary_email or "").lower()
+            or s in (f.domain or "").lower()
+            or (f.quote and s in (f.quote.china_warehouse_address or "").lower())
+            or (f.quote and s in (f.quote.ph_warehouse_address or "").lower())
+        ]
+
+    if sort_by == "score":
+        items.sort(key=lambda f: (f.quote.compliance_score if f.quote else 0), reverse=True)
+    elif sort_by == "recent":
+        items.sort(key=lambda f: f.updated_at, reverse=True)
+    elif sort_by == "name":
+        items.sort(key=lambda f: f.company_name.lower())
+
+    return [serialize_forwarder(f, include_messages=False) for f in items]
+
+
+@router.post("", response_model=ForwarderDetailOut)
+async def create_forwarder_manual(payload: ForwarderCreate, db: AsyncSession = Depends(get_db)):
+    campaign = await get_or_create_active_campaign(db)
+    cid = payload.campaign_id or campaign.id
+
+    if payload.primary_email:
+        state = ForwarderState.OUTREACH_QUEUED if payload.queue_outreach else ForwarderState.CONTACT_EXTRACTED
+    elif payload.whatsapp_number or payload.wechat_id or payload.telegram_handle:
+        state = ForwarderState.ASSISTED_READY
+    else:
+        state = ForwarderState.DISCOVERED
+
+    fwd = Forwarder(
+        campaign_id=cid,
+        company_name=payload.company_name.strip(),
+        website_url=payload.website_url,
+        domain=extract_root_domain(payload.website_url),
+        source="manual",
+        primary_email=payload.primary_email.strip() if payload.primary_email else None,
+        whatsapp_number=payload.whatsapp_number.strip() if payload.whatsapp_number else None,
+        wechat_id=payload.wechat_id.strip() if payload.wechat_id else None,
+        telegram_handle=payload.telegram_handle.strip() if payload.telegram_handle else None,
+        fb_page_id=payload.fb_page_id.strip() if payload.fb_page_id else None,
+        fb_thread_id=payload.fb_thread_id.strip() if payload.fb_thread_id else None,
+        service_modes=payload.service_modes.strip() if payload.service_modes else None,
+        fb_verified_freight=payload.fb_verified_freight,
+        notes=payload.notes,
+        state=state,
+    )
+    db.add(fwd)
+    await db.flush()
+    await get_or_create_quote(db, fwd)
+    await db.commit()
+
+    res = await db.execute(
+        select(Forwarder)
+        .options(selectinload(Forwarder.quote), selectinload(Forwarder.messages))
+        .where(Forwarder.id == fwd.id)
+    )
+    return serialize_forwarder(res.scalar_one(), include_messages=True)
+
+
+@router.get("/{forwarder_id}", response_model=ForwarderDetailOut)
+async def get_forwarder(forwarder_id: int, db: AsyncSession = Depends(get_db)):
+    res = await db.execute(
+        select(Forwarder)
+        .options(selectinload(Forwarder.quote), selectinload(Forwarder.messages))
+        .where(Forwarder.id == forwarder_id)
+    )
+    fwd = res.scalar_one_or_none()
+    if fwd is None:
+        raise HTTPException(status_code=404, detail="Forwarder not found")
+    return serialize_forwarder(fwd, include_messages=True)
+
+
+@router.patch("/{forwarder_id}", response_model=ForwarderDetailOut)
+async def update_forwarder_contact(
+    forwarder_id: int,
+    payload: ForwarderUpdate,
+    db: AsyncSession = Depends(get_db),
+):
+    res = await db.execute(
+        select(Forwarder)
+        .options(selectinload(Forwarder.quote), selectinload(Forwarder.messages))
+        .where(Forwarder.id == forwarder_id)
+    )
+    fwd = res.scalar_one_or_none()
+    if fwd is None:
+        raise HTTPException(status_code=404, detail="Forwarder not found")
+    data = payload.model_dump(exclude_unset=True)
+    for k, v in data.items():
+        if isinstance(v, str):
+            v = v.strip() or None
+        setattr(fwd, k, v)
+    if "website_url" in data:
+        fwd.domain = extract_root_domain(fwd.website_url)
+    if fwd.state == ForwarderState.DISCOVERED:
+        if fwd.primary_email:
+            fwd.state = ForwarderState.CONTACT_EXTRACTED
+        elif fwd.whatsapp_number or fwd.wechat_id or fwd.telegram_handle:
+            fwd.state = ForwarderState.ASSISTED_READY
+    await db.commit()
+    await db.refresh(fwd)
+    return serialize_forwarder(fwd, include_messages=True)
+
+
+@router.post("/bulk-queue")
+async def bulk_queue_forwarders(payload: BulkQueueRequest, db: AsyncSession = Depends(get_db)):
+    stmt = select(Forwarder).where(Forwarder.primary_email.is_not(None))
+    if payload.forwarder_ids:
+        stmt = stmt.where(Forwarder.id.in_(payload.forwarder_ids))
+    else:
+        stmt = stmt.where(Forwarder.state.in_([ForwarderState.CONTACT_EXTRACTED, ForwarderState.DISCOVERED]))
+    res = await db.execute(stmt)
+    items = list(res.scalars().all())
+    for f in items:
+        f.state = ForwarderState.OUTREACH_QUEUED
+    await db.commit()
+    return {"queued": len(items)}
+
+
+@router.delete("/{forwarder_id}")
+async def delete_forwarder(forwarder_id: int, db: AsyncSession = Depends(get_db)):
+    res = await db.execute(select(Forwarder).where(Forwarder.id == forwarder_id))
+    fwd = res.scalar_one_or_none()
+    if fwd is None:
+        raise HTTPException(status_code=404, detail="Forwarder not found")
+    await db.delete(fwd)
+    await db.commit()
+    return {"deleted": True, "id": forwarder_id}
+
+
+@router.patch("/{forwarder_id}/quote", response_model=QuoteOut)
+async def update_forwarder_quote(
+    forwarder_id: int,
+    payload: QuoteUpdate,
+    db: AsyncSession = Depends(get_db),
+):
+    res = await db.execute(select(Forwarder).where(Forwarder.id == forwarder_id))
+    fwd = res.scalar_one_or_none()
+    if fwd is None:
+        raise HTTPException(status_code=404, detail="Forwarder not found")
+    quote = await get_or_create_quote(db, fwd)
+    for k, v in payload.model_dump(exclude_unset=True).items():
+        setattr(quote, k, v)
+    refresh_quote_metrics(quote)
+    await db.commit()
+    await db.refresh(quote)
+    return serialize_quote(quote)
+
+
+@router.post("/{forwarder_id}/trigger-outreach", response_model=MessageOut)
+async def trigger_initial_outreach(forwarder_id: int, db: AsyncSession = Depends(get_db)):
+    res = await db.execute(select(Forwarder).where(Forwarder.id == forwarder_id))
+    fwd = res.scalar_one_or_none()
+    if fwd is None:
+        raise HTTPException(status_code=404, detail="Forwarder not found")
+    if not fwd.primary_email:
+        raise HTTPException(status_code=400, detail="Forwarder has no email address. Use Assisted WhatsApp/WeChat/Telegram outreach instead.")
+    settings = await get_or_create_settings(db)
+    campaign = await get_or_create_active_campaign(db)
+    try:
+        msg = await send_initial_email_outreach(db, settings, campaign, fwd)
+    except RuntimeError as exc:
+        raise HTTPException(status_code=429, detail=str(exc))
+    return serialize_message(msg)
+
+
+@router.post("/{forwarder_id}/request-warehouse", response_model=MessageOut)
+async def trigger_warehouse_request(forwarder_id: int, db: AsyncSession = Depends(get_db)):
+    res = await db.execute(select(Forwarder).where(Forwarder.id == forwarder_id))
+    fwd = res.scalar_one_or_none()
+    if fwd is None:
+        raise HTTPException(status_code=404, detail="Forwarder not found")
+    if not fwd.primary_email:
+        raise HTTPException(status_code=400, detail="Forwarder has no email address.")
+    settings = await get_or_create_settings(db)
+    campaign = await get_or_create_active_campaign(db)
+    quote = await get_or_create_quote(db, fwd)
+    _, _, _, m2 = refresh_quote_metrics(quote)
+    body = await generate_contextual_reply_with_llm(
+        settings=settings,
+        campaign=campaign,
+        forwarder=fwd,
+        stage="stage2_warehouse",
+        missing_fields=m2,
+        language=fwd.detected_language or "bilingual",
+    )
+    subj = fwd.email_thread_subject or f"Re: Inquiry ({campaign.product_name})"
+    if not subj.lower().startswith("re:"):
+        subj = f"Re: {subj}"
+    try:
+        msg = await send_email_message(
+            db=db,
+            settings=settings,
+            forwarder=fwd,
+            subject=subj,
+            body=body,
+            in_reply_to=fwd.last_email_message_id,
+        )
+    except RuntimeError as exc:
+        raise HTTPException(status_code=429, detail=str(exc))
+    fwd.state = ForwarderState.REQUESTING_WAREHOUSE_DETAILS
+    fwd.follow_up_count += 1
+    fwd.next_followup_at = datetime.now(timezone.utc) + timedelta(hours=settings.followup_delay_hours)
+    await db.commit()
+    return serialize_message(msg)
+
+
+@router.post("/{forwarder_id}/send-manual-email", response_model=MessageOut)
+async def send_manual_email(
+    forwarder_id: int,
+    payload: ManualEmailSendRequest,
+    db: AsyncSession = Depends(get_db),
+):
+    res = await db.execute(select(Forwarder).where(Forwarder.id == forwarder_id))
+    fwd = res.scalar_one_or_none()
+    if fwd is None:
+        raise HTTPException(status_code=404, detail="Forwarder not found")
+    if not fwd.primary_email:
+        raise HTTPException(status_code=400, detail="Forwarder has no primary email address.")
+    settings = await get_or_create_settings(db)
+    subj = payload.subject or fwd.email_thread_subject or "China to Philippines Freight Inquiry"
+    try:
+        msg = await send_email_message(
+            db=db,
+            settings=settings,
+            forwarder=fwd,
+            subject=subj,
+            body=payload.body,
+            in_reply_to=fwd.last_email_message_id,
+        )
+    except RuntimeError as exc:
+        raise HTTPException(status_code=429, detail=str(exc))
+    return serialize_message(msg)
+
+
+@router.get("/{forwarder_id}/can-contact")
+async def can_contact_forwarder(forwarder_id: int, db: AsyncSession = Depends(get_db)):
+    from app.services.state_machine import find_duplicate_contacted_forwarder
+
+    res = await db.execute(select(Forwarder).where(Forwarder.id == forwarder_id))
+    fwd = res.scalar_one_or_none()
+    if fwd is None:
+        raise HTTPException(status_code=404, detail="Forwarder not found")
+    if fwd.last_contacted_at is not None:
+        return {"can_contact": False, "reason": "already_contacted", "duplicate_id": fwd.id}
+    if fwd.fb_verified_freight is False:
+        return {"can_contact": False, "reason": "rejected_non_freight", "duplicate_id": None}
+    dup = await find_duplicate_contacted_forwarder(db, fwd)
+    if dup is not None:
+        return {
+            "can_contact": False,
+            "reason": f"duplicate_of_{dup.id}:{dup.company_name}",
+            "duplicate_id": dup.id,
+        }
+    return {"can_contact": True, "reason": "ok", "duplicate_id": None}
+
+
+@router.post("/{forwarder_id}/assisted-draft", response_model=AssistedDraftResponse)
+async def get_assisted_draft(
+    forwarder_id: int,
+    channel: str = Query("email"),
+    stage_override: str | None = Query(None),
+    db: AsyncSession = Depends(get_db),
+):
+    res = await db.execute(select(Forwarder).where(Forwarder.id == forwarder_id))
+    fwd = res.scalar_one_or_none()
+    if fwd is None:
+        raise HTTPException(status_code=404, detail="Forwarder not found")
+    settings = await get_or_create_settings(db)
+    draft = await generate_assisted_draft(db, settings, fwd, channel=channel, stage_override=stage_override)
+    return AssistedDraftResponse(**draft)
+
+
+@router.post("/{forwarder_id}/mark-assisted-sent", response_model=MessageOut)
+async def mark_assisted_sent(
+    forwarder_id: int,
+    channel: str = Form("whatsapp"),
+    body: str = Form(...),
+    db: AsyncSession = Depends(get_db),
+):
+    res = await db.execute(select(Forwarder).where(Forwarder.id == forwarder_id))
+    fwd = res.scalar_one_or_none()
+    if fwd is None:
+        raise HTTPException(status_code=404, detail="Forwarder not found")
+    msg = Message(
+        forwarder_id=fwd.id,
+        channel=channel,
+        direction="outbound",
+        subject=f"[{channel.upper()} Outreach]",
+        body_original=body,
+        body_english=body,
+        detected_language=fwd.detected_language,
+        status="sent",
+    )
+    db.add(msg)
+    if fwd.state in (
+        ForwarderState.DISCOVERED,
+        ForwarderState.CONTACT_EXTRACTED,
+        ForwarderState.ASSISTED_READY,
+        ForwarderState.OUTREACH_QUEUED,
+    ):
+        fwd.state = ForwarderState.INITIAL_SENT
+    fwd.last_contacted_at = datetime.now(timezone.utc)
+    await db.commit()
+    await db.refresh(msg)
+    return serialize_message(msg)
+
+
+@router.post("/{forwarder_id}/paste-reply")
+async def paste_forwarder_reply(
+    forwarder_id: int,
+    channel: str = Form("whatsapp"),
+    reply_text: str = Form(""),
+    auto_respond: bool = Form(True),
+    attachment: UploadFile | None = File(None),
+    db: AsyncSession = Depends(get_db),
+):
+    res = await db.execute(select(Forwarder).where(Forwarder.id == forwarder_id))
+    fwd = res.scalar_one_or_none()
+    if fwd is None:
+        raise HTTPException(status_code=404, detail="Forwarder not found")
+
+    settings = await get_or_create_settings(db)
+    saved_attachments = []
+    if attachment is not None and attachment.filename:
+        raw = await attachment.read()
+        saved = save_attachment_bytes(fwd.id, attachment.filename, raw)
+        if saved is None:
+            raise HTTPException(
+                status_code=400,
+                detail="Attachment rejected (allowed: .pdf, .xlsx, .xls, .csv, .txt, .png, .jpg, .jpeg, .webp up to 15 MB).",
+            )
+        from pathlib import Path
+        from app.services.vision_ocr import IMAGE_EXTENSIONS, transcribe_rate_card_image
+
+        saved_path = Path(saved["path"])
+        if saved_path.suffix.lower() in IMAGE_EXTENSIONS:
+            vision_text = await transcribe_rate_card_image(saved_path, settings)
+            saved["extracted_text"] = vision_text[:12000]
+            saved["preview"] = vision_text[:500]
+        saved_attachments.append(saved)
+
+    if not reply_text.strip() and not saved_attachments:
+        raise HTTPException(status_code=400, detail="Provide reply text or attach a rate card (PDF/Excel/Image).")
+
+    outcome = await process_inbound_reply(
+        db=db,
+        settings=settings,
+        forwarder=fwd,
+        channel=channel,
+        reply_text=reply_text.strip() or "(See attached rate card)",
+        subject=f"[{channel.upper()} Reply]",
+        saved_attachments=saved_attachments,
+        auto_respond=(auto_respond and channel == "email"),
+    )
+    return outcome

@@ -1,0 +1,65 @@
+---
+title: Learned Playbook — FreightAgent PH Self-Learning Brain
+date: 2026-12-03
+tags:
+  - freight-agent
+  - learning
+  - playbook
+  - faq
+  - hermes
+status: active
+---
+
+# Learned Playbook (FreightAgent PH + Hermes)
+
+Back to [[How It Works]] · Related: [[Discovery & Outreach Workflow]] · [[Session Log & Changelog - 2026-12-03]]
+
+> [!tip] How Editing Works (Safe `<!-- BEGIN/END AUTO -->` Zone)
+> - **Everything OUTSIDE the `<!-- BEGIN AUTO -->` / `<!-- END AUTO -->` block is YOURS** — scripts NEVER overwrite it.
+> - Edit or add bullets under **Active Learned Rules** (max `15` rules) or approve via Telegram (`@hc_freight_ph_bot`: *"approve rule #1"* / *"add rule: ..."*) — changes apply LIVE on the very next reply!
+> - Hard Python safety locks (`No HC`, `No inspection`, `ZERO Chinese outbound`, `strict fb_thread_id allowlist`) can **never** be overridden here.
+
+---
+
+## Active Learned Rules (Human-Approved, Max 15)
+- If a forwarder asks about customs clearance or BOC import permit, clarify we want all-in DDP door-to-door where the forwarder handles customs clearance.
+- If a forwarder declines COD or states payment-before-delivery terms, reply politely ("Noted on your payment terms, thank you!") and continue collecting remaining quote/warehouse details — never argue.
+- If a forwarder asks about our identity or nationality, clearly state we are a Philippine-based buyer/importer in Quezon City, Metro Manila (our supplier is in China).
+
+- If a forwarder asks how many cubic meters (CBM), total volume, or weight, clarify there is no specific CBM yet because it depends on the type and size of lighting fixtures per order, then ask for their standard rate per CBM.
+
+## Custom Blocked Groups / Keywords (Human-Approved)
+- payment assistance
+- air china customer service
+- china airlines
+- dnp shipping vietnam
+
+---
+
+<!-- BEGIN AUTO -->
+## Live ROI & Pending Human Review *(Auto-updated `2026-12-03 18:31`)*
+
+**Pipeline Totals:** Active `18` | Contacted `8` | Replied `8` | Air Quotes `4` | LCL Quotes `4` | Quarantined `24`
+
+### Source & FB Group ROI (0-Token SQLite Math)
+| Source / FB Group | Leads | Contacted | Replied | Quoted | Rejected |
+|---|---:|---:|---:|---:|---:|
+| FB Group: AIR/SEA Cargo Freight Forwarder-Import CHINA  | 3 | 2 | 3 | 3 | 0 |
+| manual | 7 | 0 | 3 | 1 | 0 |
+| FB Page Search: 'China to Philippines airfreight' | 3 | 1 | 1 | 1 | 0 |
+| FB Group: Import/Export Freight Forwarder (AIR & SEA) * | 2 | 1 | 1 | 0 | 0 |
+| duckduckgo | 3 | 2 | 0 | 0 | 1 |
+| serper | 24 | 2 | 0 | 0 | 23 |
+
+### Opener Style A/B Performance (80/20 Auto-Weighted)
+- `ph_english_casual`: `2/2` replied (`100%`)
+- `short_bullets`: `1/1` replied (`100%`)
+- `taglish_warm`: `1/1` replied (`100%`)
+- `taglish_quick_check`: `1/1` replied (`100%`)
+
+### Pending Human Review (Reply in Telegram: `approve rule #1` or move above)
+1. (None pending — all clear!)
+
+### Daily Learning Log
+- `2026-12-03` — Active 18, Replied 8, Air 4, LCL 4 | Today inbound=12, flagged=0, reflection=0 tokens (quiet), new_pending=0.
+<!-- END AUTO -->

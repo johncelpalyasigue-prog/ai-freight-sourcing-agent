@@ -1,0 +1,750 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>FreightAgent PH — How It Works Animation</title>
+<style>
+@font-face { font-family: 'Poppins'; font-weight: 400; src: url(fonts/poppins-latin-400-normal.woff2) format('woff2'); }
+@font-face { font-family: 'Poppins'; font-weight: 500; src: url(fonts/poppins-latin-500-normal.woff2) format('woff2'); }
+@font-face { font-family: 'Poppins'; font-weight: 600; src: url(fonts/poppins-latin-600-normal.woff2) format('woff2'); }
+@font-face { font-family: 'JetBrains Mono'; font-weight: 500; src: url(fonts/jetbrains-mono-latin-500-normal.woff2) format('woff2'); }
+* { margin: 0; padding: 0; box-sizing: border-box; }
+html, body { width: 1080px; height: 1920px; overflow: hidden; background: #0c0830; }
+#root { position: relative; width: 1080px; height: 1920px; overflow: hidden; background: #0c0830; }
+#c { position: absolute; left: 0; top: 0; width: 1080px; height: 1920px; display: block; }
+</style>
+</head>
+<body>
+<div id="root" data-composition-id="main" data-start="0" data-duration="16.000" data-fps="30" data-width="1080" data-height="1920">
+  <canvas id="c" width="1080" height="1920"></canvas>
+  <script src="vendor/gsap.min.js"></script>
+  <script>
+  (function () {
+    const gsap = window.gsap;
+    const tl = gsap.timeline({ paused: true });
+    const canvas = document.getElementById('c');
+    const ctx = canvas.getContext('2d');
+    const W = 1080, H = 1920, DUR = 16.0, TAU = Math.PI * 2;
+
+    // Deterministic RNG
+    let seed = 4219;
+    const rnd = () => {
+      seed |= 0; seed = (seed + 0x6D2B79F5) | 0;
+      let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+
+    const clamp = (x, a = 0, b = 1) => Math.min(b, Math.max(a, x));
+    const lerp = (a, b, t) => a + (b - a) * t;
+    const out3 = x => 1 - Math.pow(1 - clamp(x), 3);
+    const outBack = (x, s = 1.65) => {
+      const t = clamp(x) - 1;
+      return 1 + (s + 1) * t * t * t + s * t * t;
+    };
+    const inOut = x => 0.5 - 0.5 * Math.cos(Math.PI * clamp(x));
+
+    // Beat timing (6 beats across 16s)
+    const BEATS = [
+      { s: 0.0,  e: 2.7,  tag: '01 · DISCOVERY',      cap1: 'Auto-discover China & PH',       cap2: 'FCL, LCL & Air forwarders' },
+      { s: 2.7,  e: 5.4,  tag: '02 · BILINGUAL SEND', cap1: 'Auto-send EN + 中文 inquiries',  cap2: 'with personal Telegram links' },
+      { s: 5.4,  e: 8.2,  tag: '03 · DUAL CHANNEL',   cap1: 'Forwarders reply via Email',     cap2: 'or drop PDF/Excel on Telegram' },
+      { s: 8.2,  e: 11.0, tag: '04 · QWEN 3.8 FLASH', cap1: 'AI translates, extracts rates',  cap2: '& flags COD, inspection, tape' },
+      { s: 11.0, e: 13.5, tag: '05 · AUTO STEP 4',    cap1: 'Auto-requests China & PH',       cap2: 'warehouse addresses & contacts' },
+      { s: 13.5, e: 16.0, tag: '06 · BOSS REPORT',    cap1: 'Instant Boss Telegram alert',    cap2: '+ 1-click Excel (.xlsx) export' }
+    ];
+
+    // Background stars & sparkles (Kurzgesagt palette)
+    const STARS = [];
+    for (let i = 0; i < 85; i++) {
+      STARS.push({
+        x: rnd() * W,
+        y: rnd() * H,
+        r: 1.4 + rnd() * 2.4,
+        phase: rnd() * TAU,
+        speed: 1.1 + rnd() * 2.0,
+        color: rnd() < 0.35 ? '#a78bfa' : '#ffffff',
+        sparkle: rnd() < 0.16
+      });
+    }
+
+    const PAYOFF_SPARKS = [];
+    for (let i = 0; i < 32; i++) {
+      PAYOFF_SPARKS.push({
+        ang: rnd() * TAU,
+        dist: 170 + rnd() * 260,
+        r: 3 + rnd() * 5,
+        color: ['#34d399', '#38bdf8', '#fbbf24', '#f472b6', '#ffffff'][Math.floor(rnd() * 5)]
+      });
+    }
+
+    function roundRect(x, y, w, h, r) {
+      const rr = Math.min(r, w / 2, h / 2);
+      ctx.beginPath();
+      ctx.moveTo(x + rr, y);
+      ctx.arcTo(x + w, y, x + w, y + h, rr);
+      ctx.arcTo(x + w, y + h, x, y + h, rr);
+      ctx.arcTo(x, y + h, x, y, rr);
+      ctx.arcTo(x, y, x + w, y, rr);
+      ctx.closePath();
+    }
+
+    function drawPill(cx, cy, text, bg, fg = '#ffffff', font = '600 26px Poppins', padX = 28, h = 54, border = null) {
+      ctx.save();
+      ctx.font = font;
+      const tw = ctx.measureText(text).width;
+      const w = tw + padX * 2;
+      roundRect(cx - w / 2, cy - h / 2, w, h, h / 2);
+      ctx.fillStyle = bg;
+      ctx.fill();
+      if (border) {
+        ctx.strokeStyle = border;
+        ctx.lineWidth = 2.5;
+        ctx.stroke();
+      }
+      ctx.fillStyle = fg;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(text, cx, cy + 1);
+      ctx.restore();
+      return w;
+    }
+
+    // Kurzgesagt-style lit planet/orb with crescent shadow & glow halo
+    function drawOrb(cx, cy, r, baseColor, shadowColor, glowColor) {
+      ctx.save();
+      const glow = ctx.createRadialGradient(cx, cy, r * 0.4, cx, cy, r * 2.1);
+      glow.addColorStop(0, glowColor);
+      glow.addColorStop(1, 'rgba(0,0,0,0)');
+      ctx.fillStyle = glow;
+      ctx.beginPath();
+      ctx.arc(cx, cy, r * 2.1, 0, TAU);
+      ctx.fill();
+
+      ctx.beginPath();
+      ctx.arc(cx, cy, r, 0, TAU);
+      ctx.fillStyle = baseColor;
+      ctx.fill();
+
+      // Lit from right, dark crescent on left
+      ctx.save();
+      ctx.beginPath();
+      ctx.arc(cx, cy, r, 0, TAU);
+      ctx.clip();
+      ctx.beginPath();
+      ctx.arc(cx + r * 0.38, cy - r * 0.08, r * 1.04, 0, TAU);
+      ctx.rect(cx - r * 1.2, cy - r * 1.2, r * 2.4, r * 2.4);
+      ctx.fillStyle = shadowColor;
+      ctx.fill('evenodd');
+      // subtle highlight dot top-right
+      ctx.fillStyle = 'rgba(255,255,255,0.22)';
+      ctx.beginPath();
+      ctx.ellipse(cx + r * 0.35, cy - r * 0.35, r * 0.24, r * 0.14, -0.6, 0, TAU);
+      ctx.fill();
+      ctx.restore();
+      ctx.restore();
+    }
+
+    function drawEnvelope(cx, cy, w, h, fill, flap, scale = 1) {
+      ctx.save();
+      ctx.translate(cx, cy);
+      ctx.scale(scale, scale);
+      roundRect(-w / 2, -h / 2, w, h, 10);
+      ctx.fillStyle = fill;
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(255,255,255,0.35)';
+      ctx.lineWidth = 2;
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(-w / 2 + 6, -h / 2 + 6);
+      ctx.lineTo(0, 6);
+      ctx.lineTo(w / 2 - 6, -h / 2 + 6);
+      ctx.strokeStyle = flap;
+      ctx.lineWidth = 4;
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    function drawPaperPlane(cx, cy, size, fill = '#38bdf8') {
+      ctx.save();
+      ctx.translate(cx, cy);
+      ctx.beginPath();
+      ctx.moveTo(size, 0);
+      ctx.lineTo(-size * 0.8, -size * 0.65);
+      ctx.lineTo(-size * 0.45, 0);
+      ctx.lineTo(-size * 0.8, size * 0.65);
+      ctx.closePath();
+      ctx.fillStyle = fill;
+      ctx.fill();
+      ctx.beginPath();
+      ctx.moveTo(size, 0);
+      ctx.lineTo(-size * 0.45, 0);
+      ctx.strokeStyle = '#0c4a6e';
+      ctx.lineWidth = 3;
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    function drawWarehouseIcon(cx, cy, r, accent) {
+      drawOrb(cx, cy, r, accent, 'rgba(10,6,34,0.38)', accent + '55');
+      ctx.save();
+      ctx.translate(cx, cy);
+      ctx.fillStyle = '#ffffff';
+      // roof
+      ctx.beginPath();
+      ctx.moveTo(-r * 0.48, -r * 0.06);
+      ctx.lineTo(0, -r * 0.45);
+      ctx.lineTo(r * 0.48, -r * 0.06);
+      ctx.closePath();
+      ctx.fill();
+      // body
+      roundRect(-r * 0.38, -r * 0.04, r * 0.76, r * 0.46, 6);
+      ctx.fill();
+      // door
+      ctx.fillStyle = '#1e1b4b';
+      roundRect(-r * 0.16, r * 0.10, r * 0.32, r * 0.32, 4);
+      ctx.fill();
+      ctx.restore();
+    }
+
+    function drawBackground(t) {
+      const grad = ctx.createLinearGradient(0, 0, 0, H);
+      grad.addColorStop(0, '#160d45');
+      grad.addColorStop(0.55, '#100a38');
+      grad.addColorStop(1, '#090624');
+      ctx.fillStyle = grad;
+      ctx.fillRect(0, 0, W, H);
+
+      // Soft purple/cyan ambient nebula haze
+      const h1 = ctx.createRadialGradient(540, 790, 40, 540, 790, 520);
+      h1.addColorStop(0, 'rgba(99, 102, 241, 0.22)');
+      h1.addColorStop(0.5, 'rgba(139, 92, 246, 0.08)');
+      h1.addColorStop(1, 'rgba(0,0,0,0)');
+      ctx.fillStyle = h1;
+      ctx.fillRect(0, 0, W, H);
+
+      // Stars & 4-point sparkles
+      for (const s of STARS) {
+        const a = 0.28 + 0.65 * (0.5 + 0.5 * Math.sin(t * s.speed + s.phase));
+        ctx.save();
+        ctx.globalAlpha = a;
+        ctx.fillStyle = s.color;
+        if (s.sparkle) {
+          const R = s.r * 2.8;
+          ctx.beginPath();
+          ctx.moveTo(s.x, s.y - R);
+          ctx.quadraticCurveTo(s.x, s.y, s.x + R, s.y);
+          ctx.quadraticCurveTo(s.x, s.y, s.x, s.y + R);
+          ctx.quadraticCurveTo(s.x, s.y, s.x - R, s.y);
+          ctx.quadraticCurveTo(s.x, s.y, s.x, s.y - R);
+          ctx.fill();
+        } else {
+          ctx.beginPath();
+          ctx.arc(s.x, s.y, s.r, 0, TAU);
+          ctx.fill();
+        }
+        ctx.restore();
+      }
+    }
+
+    function drawHeaderAndProgress(t, beatIdx) {
+      // Top safe area starts at y=220
+      const b = BEATS[beatIdx];
+      drawPill(540, 266, 'FREIGHTAGENT PH  ·  CHINA → HC WAREHOUSE', 'rgba(30,27,75,0.85)', '#c7d2fe', '500 22px "JetBrains Mono"', 26, 46, 'rgba(129,140,248,0.45)');
+
+      // 6-segment progress bar at y=322
+      const barW = 720, gap = 14, segW = (barW - gap * 5) / 6;
+      const startX = 540 - barW / 2;
+      for (let i = 0; i < 6; i++) {
+        const x = startX + i * (segW + gap);
+        roundRect(x, 316, segW, 8, 4);
+        ctx.fillStyle = 'rgba(255,255,255,0.14)';
+        ctx.fill();
+        let fillFrac = 0;
+        if (i < beatIdx) fillFrac = 1;
+        else if (i === beatIdx) fillFrac = clamp((t - b.s) / (b.e - b.s));
+        if (fillFrac > 0) {
+          roundRect(x, 316, segW * fillFrac, 8, 4);
+          ctx.fillStyle = i === 5 ? '#34d399' : '#38bdf8';
+          ctx.fill();
+        }
+      }
+
+      // Beat step tag
+      const localT = t - b.s;
+      const tagAlpha = clamp(localT * 4) * clamp((b.e - t) * 4.5);
+      ctx.save();
+      ctx.globalAlpha = tagAlpha;
+      drawPill(540, 378, b.tag, beatIdx === 5 ? '#059669' : '#4f46e5', '#ffffff', '600 24px Poppins', 26, 48);
+      ctx.restore();
+    }
+
+    function drawCaption(t, beatIdx) {
+      const b = BEATS[beatIdx];
+      const localT = t - b.s;
+      const alpha = clamp(localT * 4.5) * (beatIdx === 5 ? 1 : clamp((b.e - t) * 4.5));
+      const slideY = (1 - out3(localT / 0.35)) * 22;
+      ctx.save();
+      ctx.globalAlpha = alpha;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillStyle = '#ffffff';
+      ctx.font = '600 44px Poppins';
+      ctx.fillText(b.cap1, 540, 1345 + slideY);
+      ctx.fillStyle = beatIdx === 5 ? '#6ee7b7' : '#bae6fd';
+      ctx.font = '500 38px Poppins';
+      ctx.fillText(b.cap2, 540, 1405 + slideY);
+      ctx.restore();
+    }
+
+    // Scene alpha helper with smooth in/out
+    function beatWindow(t, idx) {
+      const b = BEATS[idx];
+      if (t < b.s - 0.1 || t > b.e + 0.15) return null;
+      const local = t - b.s;
+      const fadeIn = clamp(local / 0.3);
+      const fadeOut = idx === 5 ? 1 : clamp((b.e - t) / 0.25);
+      return { local, dur: b.e - b.s, alpha: fadeIn * fadeOut };
+    }
+
+    // BEAT 1: Discovery (Serper Google + FB Pages -> 6 Forwarder Nodes)
+    function drawBeat1(t) {
+      const w = beatWindow(t, 0);
+      if (!w) return;
+      ctx.save();
+      ctx.globalAlpha = w.alpha;
+      const cx = 540, cy = 830;
+
+      // Radar pulse rings
+      for (let i = 0; i < 3; i++) {
+        const p = ((w.local * 0.7 + i * 0.33) % 1);
+        ctx.beginPath();
+        ctx.arc(cx, cy, 70 + p * 340, 0, TAU);
+        ctx.strokeStyle = `rgba(56, 189, 248, ${(1 - p) * 0.45})`;
+        ctx.lineWidth = 3;
+        ctx.stroke();
+      }
+
+      // 6 Forwarder nodes fanning out
+      const nodes = [
+        { ang: -2.4, r: 300, label: 'Guangzhou LCL', col: '#f59e0b' },
+        { ang: -0.75, r: 305, label: 'Shenzhen FCL', col: '#ec4899' },
+        { ang: 0.12, r: 315, label: 'Manila DDP', col: '#10b981' },
+        { ang: 0.92, r: 295, label: 'Yiwu Cargo', col: '#38bdf8' },
+        { ang: 2.22, r: 300, label: 'FB Page Lead', col: '#8b5cf6' },
+        { ang: 3.02, r: 310, label: 'Air Express', col: '#f97316' }
+      ];
+      nodes.forEach((n, i) => {
+        const k = outBack((w.local - 0.25 - i * 0.16) / 0.55, 1.5);
+        if (k <= 0) return;
+        const nx = cx + Math.cos(n.ang) * n.r * clamp(k, 0, 1.06);
+        const ny = cy + Math.sin(n.ang) * n.r * clamp(k, 0, 1.06);
+        ctx.beginPath();
+        ctx.moveTo(cx, cy);
+        ctx.lineTo(nx, ny);
+        ctx.strokeStyle = 'rgba(165,180,252,0.35)';
+        ctx.lineWidth = 3;
+        ctx.setLineDash([8, 8]);
+        ctx.stroke();
+        ctx.setLineDash([]);
+
+        drawOrb(nx, ny, 38 * clamp(k, 0, 1.08), n.col, 'rgba(10,6,34,0.35)', n.col + '55');
+        drawPill(nx, ny + 62, n.label, 'rgba(15,23,42,0.88)', '#f8fafc', '500 20px Poppins', 16, 36, n.col + '88');
+      });
+
+      // Central Serper Discovery Orb
+      const coreScale = outBack(w.local / 0.45);
+      drawOrb(cx, cy, 88 * clamp(coreScale, 0, 1.1), '#6366f1', 'rgba(17,12,56,0.45)', 'rgba(99,102,241,0.55)');
+      // Magnifying glass icon
+      ctx.save();
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 8;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.arc(cx - 8, cy - 8, 26, 0, TAU);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(cx + 12, cy + 12);
+      ctx.lineTo(cx + 34, cy + 34);
+      ctx.stroke();
+      ctx.restore();
+
+      drawPill(cx, 1215, 'Serper.dev Google + FB Pages · Email / WA / TG', 'rgba(30,41,59,0.9)', '#e2e8f0', '500 22px "JetBrains Mono"', 24, 46, 'rgba(99,102,241,0.5)');
+      ctx.restore();
+    }
+
+    // BEAT 2: Bilingual Auto-Outreach (EN + 中文 + Personal Telegram Link)
+    function drawBeat2(t) {
+      const w = beatWindow(t, 1);
+      if (!w) return;
+      ctx.save();
+      ctx.globalAlpha = w.alpha;
+
+      // Top Agent Core
+      drawOrb(540, 560, 78, '#6366f1', 'rgba(17,12,56,0.45)', 'rgba(99,102,241,0.5)');
+      ctx.fillStyle = '#ffffff';
+      ctx.font = '600 26px Poppins';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText('AGENT', 540, 562);
+
+      // Bilingual card pops in center
+      const cardK = outBack((w.local - 0.15) / 0.5);
+      ctx.save();
+      ctx.translate(540, 810);
+      ctx.scale(clamp(cardK, 0, 1.05), clamp(cardK, 0, 1.05));
+      roundRect(-360, -135, 720, 270, 28);
+      ctx.fillStyle = 'rgba(30, 27, 75, 0.92)';
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(129, 140, 248, 0.65)';
+      ctx.lineWidth = 3;
+      ctx.stroke();
+
+      drawPill(-175, -72, 'EN · Lighting DDP', '#4f46e5', '#ffffff', '600 23px Poppins', 22, 44);
+      drawPill(165, -72, '中文 · 灯具双清包税', '#0891b2', '#ffffff', '600 23px Poppins', 22, 44);
+
+      ctx.fillStyle = '#e2e8f0';
+      ctx.font = '500 25px Poppins';
+      ctx.textAlign = 'center';
+      ctx.fillText('LCL/CBM · Pro-Rata · Air · FCL · Inspection · COD', 0, 8);
+
+      drawPill(0, 76, 't.me/YourBot?start=fwd_12', '#0284c7', '#ffffff', '500 23px "JetBrains Mono"', 26, 46, '#7dd3fc');
+      ctx.restore();
+
+      // 3 Target Forwarder orbs at bottom with flying envelopes
+      const targets = [240, 540, 840];
+      targets.forEach((tx, idx) => {
+        const ty = 1130;
+        // curve from card bottom to target
+        ctx.beginPath();
+        ctx.moveTo(540, 955);
+        ctx.quadraticCurveTo((540 + tx) / 2, 1030, tx, ty - 45);
+        ctx.strokeStyle = 'rgba(56, 189, 248, 0.45)';
+        ctx.lineWidth = 3.5;
+        ctx.stroke();
+
+        // Flying envelope
+        const p = clamp((w.local - 0.55 - idx * 0.25) / 0.85);
+        if (p > 0 && p < 1) {
+          const ep = inOut(p);
+          const mx = (540 + tx) / 2, my = 1030;
+          const ex = (1 - ep) * (1 - ep) * 540 + 2 * (1 - ep) * ep * mx + ep * ep * tx;
+          const ey = (1 - ep) * (1 - ep) * 955 + 2 * (1 - ep) * ep * my + ep * ep * (ty - 45);
+          drawEnvelope(ex, ey, 64, 44, '#fbbf24', '#78350f', 1);
+        }
+
+        const hit = p >= 0.95 ? 1.12 : 1.0;
+        drawOrb(tx, ty, 44 * hit, '#0ea5e9', 'rgba(12,30,68,0.4)', 'rgba(14,165,233,0.45)');
+        ctx.fillStyle = '#ffffff';
+        ctx.font = '600 20px Poppins';
+        ctx.textAlign = 'center';
+        ctx.fillText(`FWD #${idx + 1}`, tx, ty + 2);
+      });
+
+      ctx.restore();
+    }
+
+    // BEAT 3: Dual-Channel Reply (Email + PDF/XLSX OR Telegram Bot -> Qwen Orb)
+    function drawBeat3(t) {
+      const w = beatWindow(t, 2);
+      if (!w) return;
+      ctx.save();
+      ctx.globalAlpha = w.alpha;
+
+      const leftX = 250, rightX = 830, topY = 580, centerX = 540, centerY = 980;
+
+      // Left channel: Email + PDF/Excel
+      const lK = outBack(w.local / 0.45);
+      drawOrb(leftX, topY, 74 * clamp(lK, 0, 1.08), '#f59e0b', 'rgba(69,26,3,0.42)', 'rgba(245,158,11,0.5)');
+      drawEnvelope(leftX, topY, 64, 44, '#ffffff', '#b45309', clamp(lK, 0, 1));
+      drawPill(leftX, topY + 110, 'EMAIL + PDF / XLSX', '#b45309', '#fef3c7', '600 21px "JetBrains Mono"', 18, 40);
+
+      // Right channel: Telegram
+      const rK = outBack((w.local - 0.18) / 0.45);
+      drawOrb(rightX, topY, 74 * clamp(rK, 0, 1.08), '#0ea5e9', 'rgba(8,47,73,0.42)', 'rgba(14,165,233,0.5)');
+      drawPaperPlane(rightX + 4, topY, 34 * clamp(rK, 0, 1), '#ffffff');
+      drawPill(rightX, topY + 110, 'TELEGRAM BOT CHAT', '#0369a1', '#e0f2fe', '600 21px "JetBrains Mono"', 18, 40);
+
+      // Glowing curved paths inward to Qwen AI Core
+      ctx.lineWidth = 5;
+      ctx.beginPath();
+      ctx.moveTo(leftX, topY + 135);
+      ctx.quadraticCurveTo(leftX, 880, centerX - 75, centerY);
+      ctx.strokeStyle = 'rgba(251, 191, 36, 0.55)';
+      ctx.stroke();
+
+      ctx.beginPath();
+      ctx.moveTo(rightX, topY + 135);
+      ctx.quadraticCurveTo(rightX, 880, centerX + 75, centerY);
+      ctx.strokeStyle = 'rgba(56, 189, 248, 0.55)';
+      ctx.stroke();
+
+      // Animated data packets streaming into Qwen Core
+      for (let i = 0; i < 3; i++) {
+        const pl = ((w.local * 0.65 + i * 0.33) % 1);
+        const xl = (1 - pl) * (1 - pl) * leftX + 2 * (1 - pl) * pl * leftX + pl * pl * (centerX - 75);
+        const yl = (1 - pl) * (1 - pl) * (topY + 135) + 2 * (1 - pl) * pl * 880 + pl * pl * centerY;
+        drawPill(xl, yl, i % 2 === 0 ? 'rate.xlsx' : '中文报价', '#f59e0b', '#1e1b4b', '600 19px "JetBrains Mono"', 14, 34);
+
+        const pr = ((w.local * 0.65 + i * 0.33 + 0.16) % 1);
+        const xr = (1 - pr) * (1 - pr) * rightX + 2 * (1 - pr) * pr * rightX + pr * pr * (centerX + 75);
+        const yr = (1 - pr) * (1 - pr) * (topY + 135) + 2 * (1 - pr) * pr * 880 + pr * pr * centerY;
+        drawPill(xr, yr, i % 2 === 0 ? 'PHP/CBM' : 'rate.pdf', '#38bdf8', '#082f49', '600 19px "JetBrains Mono"', 14, 34);
+      }
+
+      // Central Qwen 3.8 Flash Core
+      const pulse = 1 + 0.04 * Math.sin(w.local * 6);
+      drawOrb(centerX, centerY, 102 * pulse, '#8b5cf6', 'rgba(28,12,68,0.45)', 'rgba(139,92,246,0.65)');
+      ctx.fillStyle = '#ffffff';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.font = '600 30px Poppins';
+      ctx.fillText('QWEN 3.8', centerX, centerY - 12);
+      ctx.font = '500 22px "JetBrains Mono"';
+      ctx.fillStyle = '#e9d5ff';
+      ctx.fillText('FLASH AI', centerX, centerY + 24);
+
+      drawPill(540, 1185, '100% Free Telegram Intake + 5-Min IMAP Auto-Poll', 'rgba(30,41,59,0.88)', '#cbd5e1', '500 22px Poppins', 24, 44, 'rgba(139,92,246,0.45)');
+      ctx.restore();
+    }
+
+    // BEAT 4: Qwen 3.8 Flash AI Extraction & Green/Yellow/Red Flagging
+    function drawBeat4(t) {
+      const w = beatWindow(t, 3);
+      if (!w) return;
+      ctx.save();
+      ctx.globalAlpha = w.alpha;
+
+      // Top Qwen Brain orb
+      drawOrb(540, 540, 74, '#8b5cf6', 'rgba(28,12,68,0.45)', 'rgba(139,92,246,0.55)');
+      ctx.fillStyle = '#ffffff';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.font = '600 24px Poppins';
+      ctx.fillText('QWEN AI', 540, 542);
+
+      // Score Gauge Pill
+      const scoreVal = Math.round(85 * out3(w.local / 1.4));
+      drawPill(540, 658, `COMPLIANCE SCORE: ${scoreVal} / 100`, '#1e1b4b', '#34d399', '600 26px "JetBrains Mono"', 28, 52, '#34d399');
+
+      // 6 Extracted cards popping in cleanly
+      const cards = [
+        { x: 315, y: 790, title: 'LCL SEA · PRO-RATA', val: '₱9,500 / CBM', badge: 'GREEN', col: '#10b981' },
+        { x: 765, y: 790, title: 'AIRFREIGHT',         val: '₱420 / KG (/6000)', badge: 'GREEN', col: '#10b981' },
+        { x: 315, y: 950, title: 'SCHEDULE & DAYS',    val: '3 Cont/Wk · 15d', badge: 'GREEN', col: '#10b981' },
+        { x: 765, y: 950, title: 'INSPECTION & TAPE',  val: 'Free + Fragile Tape', badge: 'GREEN', col: '#10b981' },
+        { x: 315, y: 1110, title: 'DDP DOOR-TO-DOOR',  val: 'To HC Warehouse', badge: 'GREEN', col: '#10b981' },
+        { x: 765, y: 1110, title: 'COD (DELIVERY 1ST)', val: 'Prepay · FLAGGED', badge: 'RED FLAG', col: '#f43f5e' }
+      ];
+
+      cards.forEach((c, idx) => {
+        const k = outBack((w.local - 0.15 - idx * 0.18) / 0.45, 1.4);
+        if (k <= 0) return;
+        ctx.save();
+        ctx.translate(c.x, c.y);
+        ctx.scale(clamp(k, 0, 1.04), clamp(k, 0, 1.04));
+        roundRect(-200, -64, 400, 128, 22);
+        ctx.fillStyle = 'rgba(22, 20, 62, 0.94)';
+        ctx.fill();
+        ctx.strokeStyle = c.col;
+        ctx.lineWidth = 3;
+        ctx.stroke();
+
+        // Colored left accent dot
+        ctx.beginPath();
+        ctx.arc(-166, -26, 10, 0, TAU);
+        ctx.fillStyle = c.col;
+        ctx.fill();
+
+        ctx.textAlign = 'left';
+        ctx.fillStyle = '#94a3b8';
+        ctx.font = '600 18px "JetBrains Mono"';
+        ctx.fillText(c.title, -144, -25);
+
+        ctx.fillStyle = '#ffffff';
+        ctx.font = '600 27px Poppins';
+        ctx.fillText(c.val, -174, 24);
+        ctx.restore();
+      });
+
+      drawPill(540, 1235, 'Collect All · Never Lose Good Rates · Clearly Flag Gaps', 'rgba(30,41,59,0.9)', '#fde68a', '500 22px Poppins', 24, 44, 'rgba(251,191,36,0.5)');
+      ctx.restore();
+    }
+
+    // BEAT 5: Auto Step 4 Warehouse Request (China WH -> PH WH -> HC Warehouse)
+    function drawBeat5(t) {
+      const w = beatWindow(t, 4);
+      if (!w) return;
+      ctx.save();
+      ctx.globalAlpha = w.alpha;
+
+      const cnX = 255, cnY = 670;
+      const phX = 825, phY = 930;
+      const hcX = 540, hcY = 1140;
+
+      // Dashed route arc: China WH -> PH WH -> HC Warehouse
+      const routeP = out3(clamp((w.local - 0.2) / 1.1));
+      ctx.save();
+      ctx.strokeStyle = '#38bdf8';
+      ctx.lineWidth = 7;
+      ctx.lineCap = 'round';
+      ctx.setLineDash([16, 14]);
+      ctx.beginPath();
+      ctx.moveTo(cnX, cnY);
+      ctx.quadraticCurveTo(600, 610, lerp(cnX, phX, routeP), lerp(cnY, phY, routeP));
+      ctx.stroke();
+
+      if (routeP > 0.7) {
+        const p2 = clamp((routeP - 0.7) / 0.3);
+        ctx.strokeStyle = '#34d399';
+        ctx.beginPath();
+        ctx.moveTo(phX, phY);
+        ctx.lineTo(lerp(phX, hcX, p2), lerp(phY, hcY, p2));
+        ctx.stroke();
+      }
+      ctx.setLineDash([]);
+      ctx.restore();
+
+      // Moving glowing cargo dot along route
+      const shipP = clamp((w.local - 0.3) / 1.5);
+      if (shipP > 0 && shipP < 1) {
+        const sp = inOut(shipP);
+        const sx = (1 - sp) * (1 - sp) * cnX + 2 * (1 - sp) * sp * 600 + sp * sp * phX;
+        const sy = (1 - sp) * (1 - sp) * cnY + 2 * (1 - sp) * sp * 610 + sp * sp * phY;
+        drawOrb(sx, sy, 22, '#fbbf24', 'rgba(120,53,15,0.4)', 'rgba(251,191,36,0.75)');
+      }
+
+      // China Warehouse Node
+      const k1 = outBack(w.local / 0.45);
+      drawWarehouseIcon(cnX, cnY, 72 * clamp(k1, 0, 1.06), '#f59e0b');
+      drawPill(cnX, cnY - 108, 'CHINA WAREHOUSE', '#d97706', '#ffffff', '600 22px Poppins', 20, 42);
+      drawPill(cnX, cnY + 106, 'Guangzhou / Yiwu Address', 'rgba(15,23,42,0.9)', '#fde68a', '500 19px "JetBrains Mono"', 16, 38, '#f59e0b88');
+
+      // PH Warehouse Node
+      const k2 = outBack((w.local - 0.35) / 0.45);
+      drawWarehouseIcon(phX, phY, 72 * clamp(k2, 0, 1.06), '#0ea5e9');
+      drawPill(phX, phY - 108, 'PH WAREHOUSE', '#0284c7', '#ffffff', '600 22px Poppins', 20, 42);
+      drawPill(phX, phY + 106, 'PH Contact + Number', 'rgba(15,23,42,0.9)', '#bae6fd', '500 19px "JetBrains Mono"', 16, 38, '#0ea5e988');
+
+      // HC Warehouse Destination Node
+      const k3 = outBack((w.local - 0.85) / 0.5);
+      if (k3 > 0) {
+        drawWarehouseIcon(hcX, hcY, 64 * clamp(k3, 0, 1.08), '#10b981');
+        drawPill(hcX, hcY + 96, '✓ DELIVER TO HC WAREHOUSE (DDP)', '#059669', '#ffffff', '600 23px Poppins', 24, 46, '#6ee7b7');
+      }
+
+      ctx.restore();
+    }
+
+    // BEAT 6: Boss Telegram Alert + 1-Click Excel Export (Payoff!)
+    function drawBeat6(t) {
+      const w = beatWindow(t, 5);
+      if (!w) return;
+      ctx.save();
+      ctx.globalAlpha = w.alpha;
+      const cx = 540, cy = 830;
+
+      // Celebratory pulse ring
+      const q = w.local;
+      if (q > 0.2) {
+        const rq = clamp((q - 0.2) / 1.0);
+        ctx.beginPath();
+        ctx.arc(cx, cy, 90 + out3(rq) * 340, 0, TAU);
+        ctx.strokeStyle = `rgba(52, 211, 153, ${(1 - rq) * 0.7})`;
+        ctx.lineWidth = 5;
+        ctx.stroke();
+
+        // Sparkles drifting outward
+        for (const sp of PAYOFF_SPARKS) {
+          const e = out3(clamp((q - 0.2) / 1.1));
+          const sa = clamp((q - 0.2) * 5) * (1 - 0.5 * clamp((q - 1.2) / 1.2));
+          ctx.save();
+          ctx.globalAlpha = sa * w.alpha;
+          ctx.fillStyle = sp.color;
+          ctx.beginPath();
+          ctx.arc(cx + Math.cos(sp.ang) * sp.dist * e, cy + Math.sin(sp.ang) * sp.dist * e - q * 18, sp.r, 0, TAU);
+          ctx.fill();
+          ctx.restore();
+        }
+      }
+
+      // Boss Telegram Alert Card
+      const cardK = outBack(w.local / 0.5, 1.5);
+      ctx.save();
+      ctx.translate(cx, 735);
+      ctx.scale(clamp(cardK, 0, 1.04), clamp(cardK, 0, 1.04));
+      roundRect(-385, -185, 770, 370, 32);
+      ctx.fillStyle = 'rgba(15, 23, 42, 0.95)';
+      ctx.fill();
+      ctx.strokeStyle = '#38bdf8';
+      ctx.lineWidth = 4;
+      ctx.stroke();
+
+      // Telegram icon header
+      drawOrb(-315, -118, 32, '#0ea5e9', 'rgba(8,47,73,0.4)', 'rgba(14,165,233,0.5)');
+      drawPaperPlane(-313, -118, 16, '#ffffff');
+      ctx.textAlign = 'left';
+      ctx.fillStyle = '#38bdf8';
+      ctx.font = '600 24px Poppins';
+      ctx.fillText('BOSS TELEGRAM ALERT', -266, -124);
+      ctx.fillStyle = '#94a3b8';
+      ctx.font = '500 18px "JetBrains Mono"';
+      ctx.fillText('Just now · Auto-Qualified', -266, -96);
+
+      // Alert body lines
+      ctx.fillStyle = '#ffffff';
+      ctx.font = '600 30px Poppins';
+      ctx.fillText('StarPH Logistics  —  85/100', -340, -28);
+      ctx.fillStyle = '#cbd5e1';
+      ctx.font = '500 23px "JetBrains Mono"';
+      ctx.fillText('LCL: ₱9,500/CBM (Pro-rata) · Air: ₱420/kg', -340, 22);
+      ctx.fillText('CN WH: Guangzhou · PH: Valenzuela', -340, 62);
+
+      drawPill(-220, 126, '🟢 DDP + Insp + Tape', '#065f46', '#a7f3d0', '600 20px Poppins', 18, 40);
+      drawPill(95, 126, '🔴 COD Flagged', '#881337', '#fecdd3', '600 20px Poppins', 18, 40);
+      ctx.restore();
+
+      // Hero Excel Export Button Pill
+      const btnK = outBack((w.local - 0.55) / 0.5, 1.7);
+      if (btnK > 0) {
+        ctx.save();
+        ctx.translate(cx, 1080);
+        const beatPulse = w.local > 1.2 ? 1 + 0.03 * Math.sin((w.local - 1.2) * 5) : 1;
+        ctx.scale(clamp(btnK, 0, 1.08) * beatPulse, clamp(btnK, 0, 1.08) * beatPulse);
+        drawPill(0, 0, '✓  /export  →  freight_forwarders.xlsx', '#10b981', '#022c22', '600 30px Poppins', 40, 78, '#a7f3d0');
+        ctx.restore();
+      }
+
+      drawPill(cx, 1205, '100% Automated · Bilingual · Zero Paid Messaging Fees', 'rgba(30,27,75,0.9)', '#c7d2fe', '500 22px Poppins', 26, 46, 'rgba(129,140,248,0.45)');
+      ctx.restore();
+    }
+
+    function draw(t) {
+      let beatIdx = 0;
+      for (let i = 0; i < BEATS.length; i++) {
+        if (t >= BEATS[i].s) beatIdx = i;
+      }
+      drawBackground(t);
+      drawHeaderAndProgress(t, beatIdx);
+      drawBeat1(t);
+      drawBeat2(t);
+      drawBeat3(t);
+      drawBeat4(t);
+      drawBeat5(t);
+      drawBeat6(t);
+      drawCaption(t, beatIdx);
+    }
+
+    const st = { t: 0 };
+    draw(0);
+    tl.to(st, { t: DUR, duration: DUR, ease: 'none', onUpdate: () => draw(st.t) }, 0);
+    tl.set({}, {}, DUR);
+    window.__timelines = window.__timelines || {};
+    window.__timelines['main'] = tl;
+  })();
+  </script>
+</div>
+</body>
+</html>

@@ -1,0 +1,687 @@
+"""
+Dual-Browser Alibaba Message Center Watcher (CDP 127.0.0.1:9223 -> FreightAgent PH :8000).
+Full parity with fb_messenger_watcher.py:
+- Unread-tab-first scanning + persistent Alibaba `data-cid` thread mapping.
+- Downloads supplier image/PDF/Excel rate cards (SHA-256 deduped) and sends them to
+  /paste-reply (`attachment`) for Vision OCR / PDF parsing by Qwen 3.8 Flash.
+- Alibaba AI Smart Assistant detector & loop guard (1 crisp handoff clarification,
+  never ping-pongs with AI auto-responders).
+- Auto-captures supplier WhatsApp / WeChat / Email from chat into SQLite.
+- Sends crisp pure-English B2B Answer-First / Step-4 replies with validate_outbound_reply,
+  needs_human Telegram alerts, and 1-time polite closings.
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import random
+import re
+import time
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Any
+import httpx
+from playwright.sync_api import sync_playwright
+
+from alibaba_harvester import detect_alibaba_gate, is_valid_alibaba_forwarder, load_state, save_state
+from alibaba_human import connect_over_cdp_with_recovery, human_click_in_frame, human_read_inbound_dwell
+from alibaba_lock import alibaba_browser_lock, current_alibaba_lock_owner
+from fb_human import human_click_locator, human_idle, human_type
+from fb_safety import (
+    detect_needs_human_escalation,
+    is_ack_or_checking_only,
+    is_automation_paused,
+    is_checking_hold_tail,
+    send_telegram_alert,
+    validate_outbound_reply,
+)
+
+ROOT = Path(__file__).resolve().parents[1]
+LIVE_LOG_FILE = ROOT / "data" / "alibaba_live.log"
+
+_ALIBABA_AI_BOT_CUES = (
+    "shipping lookup returned",
+    "based on a default 1 kg calculation",
+    "this does not establish an air or lcl",
+    "i noticed the product card is for",
+    "smart assistant",
+    "ai assistant",
+    "auto-reply",
+    "automatic reply",
+    "please leave your message and we will get back",
+)
+
+_COLLEAGUE_HANDOFF_RE = re.compile(
+    r"\b(?:"
+    r"my colleague|our colleague|another colleague|"
+    r"you ask [a-z]{2,20}|please ask [a-z]{2,20}|ask [a-z]{2,20} directly|"
+    r"[a-z]{2,20} will (?:reply|assist|contact|help|quote|follow up)|"
+    r"has arranged for .{2,40} to assist you|"
+    r"contact with [a-z]{2,25}|reach out to [a-z]{2,25} directly|"
+    r"transfer(?:ring|red)? you to|hand(?:ing|ed)? you over to|"
+    r"is (?:professionally )?responsible for shipping"
+    r")\b",
+    re.IGNORECASE,
+)
+_HAS_RATE_SIGNAL_RE = re.compile(
+    r"(?:usd|php|rmb|\$|₱|¥)\s*\d|\d+\s*(?:/kg|/cbm|per\s*kg|per\s*cbm)",
+    re.IGNORECASE,
+)
+
+_EMAIL_RE = re.compile(r"[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}")
+_WA_RE = re.compile(
+    r"(?:whatsapp|whats\s*app|wa|tel|phone|mobile|mob)[:：\s]*(\+?\d[\d\s\-]{7,18}\d)",
+    re.IGNORECASE,
+)
+_WECHAT_RE = re.compile(
+    r"(?:wechat|we\s*chat|wx|vx|微信)[:：\s]*([A-Za-z0-9_\-+]{4,32})",
+    re.IGNORECASE,
+)
+
+
+def log_live(msg: str) -> None:
+    stamp = datetime.now().strftime("%H:%M:%S")
+    line = f"[{stamp}] [ALIBABA-WATCH] {msg}"
+    print(line, flush=True)
+    LIVE_LOG_FILE.parent.mkdir(parents=True, exist_ok=True)
+    with LIVE_LOG_FILE.open("a", encoding="utf-8") as f:
+        f.write(line + "\n")
+
+
+def is_alibaba_smart_assistant(text: str) -> bool:
+    """Detects Alibaba TradeManager AI Smart Assistant or auto-responder replies."""
+    low = (text or "").lower()
+    return any(cue in low for cue in _ALIBABA_AI_BOT_CUES)
+
+
+def is_colleague_handoff(inbound_text: str, system_banner_text: str = "") -> bool:
+    """
+    Detects when an Alibaba rep transferred/handed off the buyer to a colleague
+    (e.g. 'My colleague Yuki...', 'You ask yuki', 'yuki will reply to you', or
+    Alibaba's system banner 'has arranged for X to assist you').
+    Never retires a thread if the same message also gives actual shipping rates.
+    """
+    if system_banner_text and "has arranged for" in system_banner_text.lower() and "assist you" in system_banner_text.lower():
+        return True
+    txt = (inbound_text or "").strip()
+    if not txt:
+        return False
+    if _HAS_RATE_SIGNAL_RE.search(txt):
+        return False
+    return bool(_COLLEAGUE_HANDOFF_RE.search(txt))
+
+
+def pick_inbound_company_name(lines: list[str], data_name: str = "") -> str:
+    """Extracts the most likely supplier company name from an Alibaba inbox sidebar item."""
+    company_cues = ("co., ltd", "co.,ltd", "limited", "logistics", "freight", "cargo", "shipping", "supply chain", "forward", "express")
+    cleaned = [
+        ln.strip()
+        for ln in (lines or [])
+        if ln and len(ln.strip()) >= 5 and not re.match(r"^\d{1,2}:\d{2}$|^\d{4}-\d{2}-\d{2}$", ln.strip())
+    ]
+    for ln in cleaned:
+        low = ln.lower()
+        if any(c in low for c in company_cues) and "need translation" not in low:
+            return ln[:180]
+    if data_name and len(data_name.strip()) >= 5:
+        return data_name.strip()[:180]
+    return cleaned[0][:180] if cleaned else ""
+
+
+def is_inbound_alibaba_freight_lead(company_name: str, full_text: str) -> bool:
+    """Strict gate for auto-capturing unknown inbound/RFQ Alibaba chats (ignores random LED/product spam)."""
+    if not company_name or len(company_name.strip()) < 5:
+        return False
+    if not is_valid_alibaba_forwarder(company_name, full_text):
+        return False
+    blob = f"{company_name} {full_text}".lower()
+    freight_proof = (
+        "logistics", "freight", "forwarder", "forwarding", "cargo", "supply chain",
+        "shipping agent", "ddp", "cbm", "airfreight", "air freight", "sea freight", "lcl", "fcl",
+    )
+    return any(k in blob for k in freight_proof)
+
+
+def extract_contacts_from_text(text: str) -> dict[str, str]:
+    """Extracts email, WhatsApp/phone, and WeChat ID from supplier chat text."""
+    found: dict[str, str] = {}
+    if not text:
+        return found
+    em = _EMAIL_RE.search(text)
+    if em:
+        cand = em.group(0).strip()
+        if not any(bad in cand.lower() for bad in ("alibaba.com", "example.com", "noreply")):
+            found["primary_email"] = cand
+    wa = _WA_RE.search(text)
+    if wa:
+        num = re.sub(r"[\s\-]+", "", wa.group(1).strip())
+        if len(re.sub(r"\D", "", num)) >= 8:
+            found["whatsapp_number"] = num
+    wc = _WECHAT_RE.search(text)
+    if wc:
+        wid = wc.group(1).strip()
+        if wid.lower() not in ("chat", "wechat", "available", "yes", "number"):
+            found["wechat_id"] = wid
+    return found
+
+
+def _sync_extracted_contacts(client: httpx.Client, fwd: dict[str, Any], inbound: str) -> None:
+    contacts = extract_contacts_from_text(inbound)
+    if not contacts:
+        return
+    patch_payload: dict[str, str] = {}
+    for field_name, val in contacts.items():
+        if not (fwd.get(field_name) or "").strip():
+            patch_payload[field_name] = val
+    if not patch_payload:
+        return
+    try:
+        r = client.patch(f"/api/forwarders/{fwd['id']}", json=patch_payload)
+        if r.status_code == 200:
+            fwd.update(patch_payload)
+            log_live(f"  [SAVED CONTACT] #{fwd['id']} {fwd['company_name']}: {patch_payload}")
+    except Exception:
+        pass
+
+
+def _download_latest_rate_attachment(
+    ctx,
+    media_items: list[dict[str, str]],
+    seen_hashes: set[str],
+) -> tuple[str, bytes, str, str] | None:
+    """Downloads the newest unseen image/PDF/Excel attachment using authenticated Alibaba cookies."""
+    for item in reversed(media_items or []):
+        url = (item.get("url") or "").strip()
+        if not url or url.startswith("data:") or "alicdn.com/imgextra" in url.lower():
+            continue
+        try:
+            resp = ctx.request.get(url, timeout=20000)
+            if not resp.ok:
+                continue
+            body = resp.body()
+            if not body or len(body) < 1200 or len(body) > 12 * 1024 * 1024:
+                continue
+            h = hashlib.sha256(body).hexdigest()
+            if h in seen_hashes:
+                continue
+            ctype = (resp.headers.get("content-type") or item.get("ctype") or "image/jpeg").split(";")[0].strip().lower()
+            ext = ".jpg"
+            if "png" in ctype or ".png" in url.lower():
+                ext, ctype = ".png", "image/png"
+            elif "webp" in ctype or ".webp" in url.lower():
+                ext, ctype = ".webp", "image/webp"
+            elif "pdf" in ctype or ".pdf" in url.lower():
+                ext, ctype = ".pdf", "application/pdf"
+            elif "sheet" in ctype or ".xlsx" in url.lower():
+                ext, ctype = ".xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+            elif "excel" in ctype or ".xls" in url.lower():
+                ext, ctype = ".xls", "application/vnd.ms-excel"
+            fname = f"alibaba_rate_{h[:10]}{ext}"
+            return fname, body, ctype, h
+        except Exception:
+            continue
+    return None
+
+
+def _collect_conversations(page) -> list[dict[str, Any]]:
+    return (
+        page.evaluate("""() => {
+          const out = [];
+          let nodes = Array.from(document.querySelectorAll('.contact-item-container'));
+          if (!nodes.length) {
+            nodes = Array.from(document.querySelectorAll('[class*="session-item"], [role="listitem"]'));
+          }
+          for (let i = 0; i < nodes.length && out.length < 30; i++) {
+            const n = nodes[i];
+            const txt = (n.innerText || '').trim();
+            if (!txt || txt.length < 3) continue;
+            const lines = txt.split('\\n').map(s => s.trim()).filter(Boolean);
+            out.push({
+              idx: i,
+              selector_mode: n.classList.contains('contact-item-container') ? 'contact' : 'fallback',
+              cid: n.getAttribute('data-cid') || '',
+              unread: parseInt(n.getAttribute('data-unread-count') || '0', 10) || 0,
+              data_name: n.getAttribute('data-name') || '',
+              lines,
+              full_text: txt,
+            });
+          }
+          return out;
+        }""")
+        or []
+    )
+
+
+def run_watcher(cdp_url: str, api_base: str, max_replies: int, live: bool) -> dict[str, Any]:
+    paused, p_src = is_automation_paused(api_base)
+    if paused and live:
+        log_live(f"Global Pause active ({p_src}). Skipping live Alibaba watcher.")
+        return {"status": "paused_global", "replies": 0}
+
+    state = load_state()
+    state.setdefault("last_hash", {})
+    state.setdefault("reply_counts", {})
+    state.setdefault("ai_bot_turns", {})
+    state.setdefault("cid_to_fwd", {})
+    state.setdefault("retired_cids", [])
+    state.setdefault("seen_media_hashes", [])
+    state.setdefault("needs_human", [])
+    state.setdefault("thanked_ids", [])
+    retired_cids = set(state.get("retired_cids") or [])
+
+    if state.get("pause_until"):
+        try:
+            if datetime.now(timezone.utc) < datetime.fromisoformat(state["pause_until"]):
+                log_live(f"Alibaba paused until {state['pause_until']}.")
+                return {"status": "paused_gate", "replies": 0}
+        except Exception:
+            pass
+
+    client = httpx.Client(base_url=api_base, timeout=60.0, trust_env=False)
+    fwds = [
+        f
+        for f in client.get("/api/forwarders?limit=300").json()
+        if (f.get("source") or "").startswith("alibaba") or "alibaba.com" in (f.get("website_url") or "").lower()
+    ]
+    fwd_by_id = {f["id"]: f for f in fwds}
+    fwd_by_name = {f["company_name"].strip().lower(): f for f in fwds if f.get("company_name")}
+    seen_hashes = set(state.get("seen_media_hashes") or [])
+
+    processed = 0
+    sent = 0
+    gate_hit = False
+
+    with sync_playwright() as p:
+        browser = connect_over_cdp_with_recovery(
+            p, cdp_url, fresh_url="https://message.alibaba.com/", timeout_ms=25000, log_fn=log_live
+        )
+        ctx = browser.contexts[0]
+        page = ctx.pages[0] if ctx.pages else ctx.new_page()
+
+        cur_url = (page.url or "").lower()
+        if "message.alibaba.com" in cur_url and "messenger" in cur_url:
+            log_live("Already on Alibaba Message Center (live WebSocket — skipping full reload).")
+            human_idle(page, 1.2, 2.5)
+        else:
+            log_live("Opening Alibaba Message Center (message.alibaba.com) ...")
+            page.goto("https://message.alibaba.com/", wait_until="domcontentloaded", timeout=45000)
+            human_idle(page, 3.0, 5.0)
+        if detect_alibaba_gate(page):
+            gate_hit = True
+        else:
+            # Dismiss any Alibaba inbox onboarding tooltip/overlay that intercepts clicks
+            try:
+                page.evaluate("""() => {
+                  for (const sel of [
+                    '.conv-list-onboarding button',
+                    '[class*="onboarding"] button',
+                    '[class*="onboarding"] [class*="close"]',
+                    'button[aria-label*="close" i]',
+                  ]) {
+                    const b = document.querySelector(sel);
+                    if (b) { try { b.click(); } catch (_) {} }
+                  }
+                }""")
+                page.wait_for_timeout(400)
+            except Exception:
+                pass
+
+            # Unread-tab-first check, then fall back to All so nothing is missed
+            conv_items: list[dict[str, Any]] = []
+            for tab_label in ("Unread", "All"):
+                try:
+                    tab_loc = page.locator(f'button:has-text("{tab_label}"), div[role="tab"]:has-text("{tab_label}"), span:text-is("{tab_label}")').first
+                    if tab_loc.count() > 0 and tab_loc.is_visible():
+                        tab_loc.click(force=True, timeout=2500)
+                        page.wait_for_timeout(900)
+                except Exception:
+                    pass
+                tab_convs = _collect_conversations(page)
+                if tab_convs:
+                    conv_items = tab_convs
+                    if tab_label == "Unread":
+                        log_live(f"Found {len(conv_items)} UNREAD Alibaba conversations first.")
+                        break
+            if not conv_items:
+                conv_items = _collect_conversations(page)
+
+            # Prioritize unread items first when inspecting All
+            conv_items.sort(key=lambda it: (0 if it.get("unread", 0) > 0 else 1, it.get("idx", 0)))
+            log_live(f"Found {len(conv_items)} Alibaba conversations to inspect.")
+
+            for item in conv_items:
+                if live and sent >= max_replies:
+                    break
+                cid = (item.get("cid") or "").strip()
+                if cid and cid in retired_cids:
+                    continue
+                full_low = (item.get("full_text") or "").lower()
+                lines_low = [ln.lower() for ln in (item.get("lines") or []) if len(ln) >= 4]
+                if not full_low:
+                    continue
+
+                # 1. Primary match by persistent Alibaba data-cid
+                matched = None
+                if cid and cid in state["cid_to_fwd"]:
+                    matched = fwd_by_id.get(state["cid_to_fwd"][cid])
+                # 2. Exact line match on company name
+                if not matched:
+                    for ln in lines_low:
+                        if ln in fwd_by_name:
+                            matched = fwd_by_name[ln]
+                            break
+                # 3. Substring fallback on company name
+                if not matched:
+                    matched = next(
+                        (
+                            f
+                            for name, f in fwd_by_name.items()
+                            if len(name) >= 8 and (name in full_low or any(ln in name for ln in lines_low if len(ln) >= 8))
+                        ),
+                        None,
+                    )
+                if not matched:
+                    # Auto-capture genuine inbound / RFQ Alibaba freight forwarders (strictly skips LED/product spam!)
+                    cand_cname = pick_inbound_company_name(item.get("lines") or [], item.get("data_name") or "")
+                    if is_inbound_alibaba_freight_lead(cand_cname, item.get("full_text") or ""):
+                        try:
+                            cr = client.post(
+                                "/api/forwarders",
+                                json={
+                                    "company_name": cand_cname,
+                                    "website_url": "https://message.alibaba.com/",
+                                    "source": "alibaba_inbound",
+                                    "service_modes": "air,lcl",
+                                    "notes": f"Inbound Alibaba / RFQ conversation auto-captured (cid={cid or 'none'})",
+                                    "queue_outreach": False,
+                                },
+                            )
+                            if cr.status_code == 200:
+                                created = cr.json()
+                                matched = created
+                                fwd_by_id[created["id"]] = created
+                                fwd_by_name[cand_cname.lower()] = created
+                                log_live(f"  [AUTO-CAPTURED INBOUND ALIBABA #{created['id']}] {cand_cname} (RFQ/inbound)")
+                        except Exception as exc:
+                            log_live(f"  Auto-capture error for {cand_cname}: {exc}")
+
+                if not matched or matched["id"] in set(state["needs_human"]):
+                    continue
+
+                fid = matched["id"]
+                cname = matched["company_name"]
+                if cid and state["cid_to_fwd"].get(cid) != fid:
+                    state["cid_to_fwd"][cid] = fid
+                    save_state(state)
+
+                row_sel = ".contact-item-container" if item.get("selector_mode") == "contact" else '[class*="session-item"], [role="listitem"]'
+                row_loc = page.locator(f'.contact-item-container[data-cid="{cid}"]') if cid else page.locator(row_sel).nth(item["idx"])
+                if row_loc.count() == 0:
+                    row_loc = page.locator(row_sel).nth(item["idx"])
+                if not human_click_in_frame(page, row_loc, timeout_ms=4000):
+                    continue
+                human_idle(page, 1.8, 2.8)
+
+                # Extract Alibaba message bubbles + supplier media attachments sorted visually top->bottom
+                extracted = page.evaluate("""() => {
+                  const pane = document.querySelector('.message-container, [class*="message-list"], [class*="chat-content"], main') || document.body;
+                  const wrappers = Array.from(pane.querySelectorAll('.message-item-wrapper'));
+                  const items = [];
+                  const media = [];
+                  const systemNotices = [];
+                  for (const w of wrappers) {
+                    const cls = (w.className || '').toString().toLowerCase();
+                    const isRight = cls.includes('item-right');
+                    const isLeft = cls.includes('item-left');
+                    if (!isRight && !isLeft) {
+                      const sysTxt = (w.innerText || '').trim();
+                      if (sysTxt) systemNotices.push(sysTxt);
+                      continue;
+                    }
+                    if (cls.includes('card') && isRight) continue;
+                    const r = w.getBoundingClientRect();
+                    if (r.height <= 0 || r.width <= 0) continue;
+
+                    // Collect supplier rate-card images or PDF/Excel links from left bubbles
+                    if (isLeft) {
+                      for (const img of w.querySelectorAll('img')) {
+                        const src = img.currentSrc || img.src || '';
+                        const nw = img.naturalWidth || img.getBoundingClientRect().width || 0;
+                        const nh = img.naturalHeight || img.getBoundingClientRect().height || 0;
+                        if (src && nw >= 140 && nh >= 100 && !src.includes('avatar') && !src.includes('emoji')) {
+                          media.push({ url: src, ctype: 'image/jpeg', top: r.top });
+                        }
+                      }
+                      for (const a of w.querySelectorAll('a[href]')) {
+                        const href = a.href || '';
+                        if (/\\.(?:pdf|xlsx?|csv)(?:\\?|$)/i.test(href)) {
+                          media.push({ url: href, ctype: 'application/octet-stream', top: r.top });
+                        }
+                      }
+                    }
+
+                    const raw = (w.innerText || '').trim();
+                    if (!raw || raw.length < 2) continue;
+                    const cleanedLines = raw.split('\\n').map(s => s.trim()).filter(s => {
+                      if (!s) return false;
+                      if (s.length === 1 && /^[A-Za-z]$/.test(s)) return false;
+                      if (/^\\d{4}-\\d{2}-\\d{2}\\s+\\d{2}:\\d{2}$/.test(s)) return false;
+                      if (/^(?:unread|read|reply|translate)$/i.test(s)) return false;
+                      return true;
+                    });
+                    let bodyLines = cleanedLines;
+                    if (isLeft && cleanedLines.length >= 2 && cleanedLines[0].length <= 36 && !/[?.!,:]/.test(cleanedLines[0])) {
+                      bodyLines = cleanedLines.slice(1);
+                    }
+                    const text = bodyLines.join(' ').trim();
+                    if (!text) continue;
+                    items.push({ top: r.top, text, is_ours: isRight });
+                  }
+                  items.sort((a, b) => a.top - b.top);
+                  media.sort((a, b) => a.top - b.top);
+                  const last = items.length ? items[items.length - 1] : null;
+                  return {
+                    items: items.slice(-10),
+                    media: media.slice(-4),
+                    system_notices: systemNotices.slice(-5),
+                    last_text: last ? last.text : '',
+                    last_is_ours: last ? last.is_ours : true,
+                  };
+                }""") or {}
+
+                # Check for unseen rate-card image/PDF attachment even if text was short
+                att = _download_latest_rate_attachment(ctx, extracted.get("media") or [], seen_hashes)
+                if extracted.get("last_is_ours") and not att:
+                    continue
+
+                burst = []
+                for m in reversed(extracted.get("items") or []):
+                    if m.get("is_ours"):
+                        break
+                    burst.append(m["text"])
+                burst.reverse()
+                inbound = "\n".join(burst)[-1500:]
+                if not inbound.strip() and not att:
+                    continue
+
+                # Retire rep thread immediately if Alibaba transferred us to a colleague (e.g. Luna -> Yuki)
+                sys_banner = " | ".join(extracted.get("system_notices") or [])
+                if is_colleague_handoff(inbound, sys_banner) and not att:
+                    if cid and cid not in retired_cids:
+                        retired_cids.add(cid)
+                        state["retired_cids"] = sorted(retired_cids)[-500:]
+                        save_state(state)
+                    log_live(f"  [RETIRED_HANDOFF_CID] {cname} (cid={cid or 'n/a'}): transferred to colleague — muting old rep thread.")
+                    continue
+
+                att_tag = att[3][:10] if att else "nomedia"
+                sig = f"ali:{len(inbound)}:{inbound[-120:]}:{att_tag}"
+                hash_key = f"{fid}:{cid}" if cid else str(fid)
+                if state["last_hash"].get(hash_key) == sig:
+                    continue
+
+                # Auto-save WhatsApp / WeChat / Email if supplier dropped contact details in chat
+                _sync_extracted_contacts(client, matched, inbound)
+
+                esc = detect_needs_human_escalation(inbound)
+                if esc:
+                    state["needs_human"].append(fid)
+                    state["last_hash"][hash_key] = sig
+                    save_state(state)
+                    log_live(f"[NEEDS_HUMAN] {cname} ({esc}): {inbound[:120]}")
+                    send_telegram_alert(
+                        api_base,
+                        f"Kailangan ng Human Reply (Alibaba) — {cname}",
+                        f"Bakit: Humingi ng human attention ({esc}).\n"
+                        f"Huling sabi nila: \"{inbound[:260]}\"\n"
+                        f"Huminto muna ang bot dito — pakisilip na lang sa Alibaba chat.",
+                    )
+                    continue
+
+                # Wait patiently on emoji-only (👍) or "I will confirm and reply" holds — never nag!
+                if not att and is_ack_or_checking_only(inbound):
+                    log_live(f"[WAIT_CHECKING] {cname}: supplier sent ack/checking hold ({inbound[:80]!r}) — waiting patiently.")
+                    if live:
+                        state["last_hash"][hash_key] = sig
+                        save_state(state)
+                    continue
+
+                # AI Smart Assistant loop guard: allow 1 clean clarification, then wait for a human rep
+                ai_bot = is_alibaba_smart_assistant(inbound)
+                ai_turns = int(state["ai_bot_turns"].get(hash_key, 0))
+                if ai_bot and ai_turns >= 1 and not att:
+                    log_live(f"[AI_BOT_WAIT_HUMAN] {cname}: Smart Assistant replied again ({ai_turns} prior turns) — waiting for human rep.")
+                    if live:
+                        state["last_hash"][hash_key] = sig
+                        save_state(state)
+                    continue
+
+                files_param = {"attachment": (att[0], att[1], att[2])} if att else None
+                if att:
+                    log_live(f"  Downloaded new Alibaba rate attachment ({att[0]}, {len(att[1])} bytes) for Vision/PDF parsing!")
+
+                pr = client.post(
+                    f"/api/forwarders/{fid}/paste-reply",
+                    data={"channel": "alibaba", "reply_text": inbound or "(see attached rate card)", "auto_respond": "false"},
+                    files=files_param,
+                )
+                if pr.status_code != 200:
+                    continue
+                res = pr.json()
+                processed += 1
+                if live:
+                    state["last_hash"][hash_key] = sig
+                    if att:
+                        seen_hashes.add(att[3])
+                        state["seen_media_hashes"] = sorted(seen_hashes)[-400:]
+                    save_state(state)
+                new_state = res.get("state")
+                log_live(f"Parsed Alibaba reply from {cname}: state={new_state} score={res.get('compliance_score')}")
+
+                # If the supplier's final bubble says "I need to confirm the price" / "let me check",
+                # we already saved earlier facts (e.g. 1 CBM min) to SQLite — now wait patiently!
+                last_bubble = burst[-1] if burst else ""
+                if not att and is_checking_hold_tail(last_bubble):
+                    log_live(f"[WAIT_CHECKING_TAIL] {cname}: parsed facts, pausing reply because last msg is hold ({last_bubble[:80]!r}).")
+                    continue
+
+                turns = int(state["reply_counts"].get(str(fid), 0))
+                reply_msg = ""
+                if ai_bot and ai_turns == 0:
+                    reply_msg = (
+                        "Please ignore the attached listing card — we need China-to-Philippines DDP freight forwarding "
+                        "for unbranded lighting fixtures (general cargo) to Baesa, Quezon City, Metro Manila 1106. "
+                        "Could a logistics specialist share your standard Air/kg and LCL/CBM DDP rates?"
+                    )
+                elif new_state in ("PARTIAL_QUOTE_FOLLOWUP", "REQUESTING_WAREHOUSE_DETAILS") and turns < 10:
+                    dr = client.post(f"/api/forwarders/{fid}/assisted-draft?channel=alibaba")
+                    if dr.status_code == 200:
+                        reply_msg = (dr.json().get("message_text") or "").strip()
+                elif new_state in ("COMPLETE_QUALIFIED", "COMPLETE_FLAGGED") and fid not in set(state["thanked_ids"]):
+                    reply_msg = "Thank you for sharing your rates and warehouse details! Our team will review and get back to you soon."
+
+                if not reply_msg:
+                    continue
+                ok_out, out_reason = validate_outbound_reply(reply_msg, cname, inbound)
+                if not ok_out:
+                    log_live(f"[BLOCKED_BY_SANITY_GATE] {cname}: {out_reason}")
+                    send_telegram_alert(
+                        api_base,
+                        f"Pinigil ng Bot ang Reply (Alibaba) — {cname}",
+                        f"Hindi muna pinadala dahil may safety flag ({out_reason}).\nDraft sana: \"{reply_msg[:200]}\"",
+                    )
+                    continue
+
+                if not live:
+                    log_live(f"[DRY-RUN ALIBABA REPLY] {cname} ({new_state}, ai_bot={ai_bot}): {reply_msg[:130]}...")
+                    continue
+
+                # Proportional human reading pause before typing reply
+                human_read_inbound_dwell(page, inbound)
+                box = page.locator('textarea.send-textarea, textarea, div[contenteditable="true"]').last
+                if box.count() == 0:
+                    continue
+                human_click_in_frame(page, box, timeout_ms=3000)
+                human_type(page, reply_msg)
+                page.wait_for_timeout(random.randint(750, 1600))
+                send_btn = page.locator('button.send-tool-button, button:has-text("Send")').last
+                if send_btn.count() > 0 and send_btn.is_visible():
+                    if not human_click_in_frame(page, send_btn, timeout_ms=3000):
+                        page.keyboard.press("Enter")
+                else:
+                    page.keyboard.press("Enter")
+                page.wait_for_timeout(1800)
+
+                sent += 1
+                state["reply_counts"][str(fid)] = turns + 1
+                if ai_bot:
+                    state["ai_bot_turns"][hash_key] = ai_turns + 1
+                if new_state in ("COMPLETE_QUALIFIED", "COMPLETE_FLAGGED"):
+                    state["thanked_ids"].append(fid)
+                save_state(state)
+                try:
+                    client.post(f"/api/forwarders/{fid}/mark-assisted-sent", data={"channel": "alibaba", "body": reply_msg})
+                except Exception:
+                    pass
+                log_live(f"[SENT LIVE ALIBABA REPLY] {cname} ({new_state}): {reply_msg[:110]}...")
+                time.sleep(random.randint(20, 45))
+
+    if gate_hit:
+        pause_dt = (datetime.now(timezone.utc) + timedelta(hours=12)).isoformat()
+        state["pause_until"] = pause_dt
+        save_state(state)
+        log_live(f"ALIBABA VERIFICATION/LOGIN GATE HIT — paused 12h until {pause_dt}")
+        send_telegram_alert(
+            api_base,
+            "Alibaba — Kailangan ng Manual Check (Naka-Pause 12h)",
+            "May lumabas na login o verification screen sa Alibaba Chrome kaya nag-pause muna ang bot para safe ang account mo. Pakisilip ang Alibaba Chrome window.",
+        )
+
+    client.close()
+    return {"status": "gate_paused" if gate_hit else "completed", "processed": processed, "sent": sent}
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Dual-Browser Alibaba Message Center Watcher (:9223)")
+    parser.add_argument("--cdp", default="http://127.0.0.1:9223")
+    parser.add_argument("--api", default="http://127.0.0.1:8000")
+    parser.add_argument("--max-replies", type=int, default=20)
+    parser.add_argument("--live", action="store_true")
+    parser.add_argument("--jitter", action="store_true", help="Wait random 15-95s before checking inbox (anti-bot)")
+    args = parser.parse_args()
+
+    if args.jitter:
+        delay = random.randint(15, 95)
+        log_live(f"Anti-bot jitter: waiting {delay}s before checking Alibaba inbox ...")
+        time.sleep(delay)
+
+    with alibaba_browser_lock("alibaba_watcher", wait_seconds=10) as acquired:
+        if not acquired:
+            owner = current_alibaba_lock_owner() or {}
+            log_live(f"Skipped: Alibaba Chrome (:9223) is busy with '{owner.get('job')}'.")
+            return
+        run_watcher(args.cdp, args.api, args.max_replies, live=args.live)
+
+
+if __name__ == "__main__":
+    main()

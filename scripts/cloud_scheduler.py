@@ -1,0 +1,294 @@
+"""
+Cloud Autopilot Scheduler & Telegram Boss Bot for Single-Container Railway Deployment.
+Runs all Dual-Browser FB (:9222) + Alibaba (:9223) jobs on Asia/Manila time, writes
+data/cloud_schedule.json (read by Dashboard Live Browser Next Moves), and handles
+Telegram Boss commands ('update', 'excel', 'pause', 'resume', 'approve rule #1') 24/7.
+"""
+from __future__ import annotations
+
+import json
+import os
+import re
+import signal
+import subprocess
+import sys
+import threading
+import time
+from datetime import datetime
+from pathlib import Path
+from typing import Any
+from zoneinfo import ZoneInfo
+
+import httpx
+from apscheduler.schedulers.background import BackgroundScheduler
+from apscheduler.triggers.cron import CronTrigger
+
+ROOT = Path(__file__).resolve().parents[1]
+DATA_DIR = ROOT / "data"
+SCHEDULE_FILE = DATA_DIR / "cloud_schedule.json"
+PY = sys.executable
+TZ = ZoneInfo(os.environ.get("TZ", "Asia/Manila"))
+API_BASE = (os.environ.get("FREIGHT_API_BASE") or f"http://127.0.0.1:{os.environ.get('PORT', '8000')}").rstrip("/")
+
+_JOB_STATE: dict[str, dict[str, Any]] = {}
+_LOCK = threading.Lock()
+
+
+def _base_env() -> dict[str, str]:
+    return {**os.environ, "NO_PROXY": "127.0.0.1,localhost", "FREIGHT_API_BASE": API_BASE}
+
+
+def _send_tg(text: str) -> None:
+    try:
+        with httpx.Client(base_url=API_BASE, timeout=20.0, trust_env=False) as c:
+            c.post("/api/export/telegram-alert", json={"title": "FreightAgent PH", "detail": text[:900]})
+    except Exception:
+        pass
+
+
+def _write_schedule_snapshot(scheduler: BackgroundScheduler) -> None:
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    jobs_out = []
+    with _LOCK:
+        for job in scheduler.get_jobs():
+            st = _JOB_STATE.get(job.id, {})
+            nrt = job.next_run_time.isoformat() if job.next_run_time else None
+            jobs_out.append(
+                {
+                    "id": job.id,
+                    "name": job.id,
+                    "enabled": True,
+                    "next_run_at": nrt,
+                    "last_run_at": st.get("last_run_at"),
+                    "last_status": st.get("last_status"),
+                    "last_error": st.get("last_error"),
+                    "schedule_display": str(job.trigger),
+                }
+            )
+    payload = {"jobs": jobs_out, "updated_at": datetime.now(TZ).isoformat()}
+    tmp = SCHEDULE_FILE.with_suffix(".tmp")
+    tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    tmp.replace(SCHEDULE_FILE)
+
+
+def _run_cmd(job_name: str, cmd: list[str], scheduler: BackgroundScheduler, timeout_s: int = 600) -> subprocess.CompletedProcess[str]:
+    print(f"[{datetime.now(TZ).strftime('%H:%M:%S')}] [CLOUD-SCHED] Running {job_name} ...", flush=True)
+    try:
+        res = subprocess.run(cmd, cwd=str(ROOT), env=_base_env(), capture_output=True, text=True, timeout=timeout_s)
+        status = "ok" if res.returncode == 0 else "error"
+        err = None if res.returncode == 0 else ((res.stderr or res.stdout or "").strip().splitlines()[-1:] or [f"exit {res.returncode}"])[0]
+    except Exception as exc:
+        res = subprocess.CompletedProcess(cmd, 1, "", str(exc))
+        status, err = "error", str(exc)
+    with _LOCK:
+        _JOB_STATE[job_name] = {
+            "last_run_at": datetime.now(TZ).isoformat(),
+            "last_status": status,
+            "last_error": err,
+        }
+    _write_schedule_snapshot(scheduler)
+    return res
+
+
+def make_jobs(scheduler: BackgroundScheduler) -> None:
+    def fb_harvest():
+        res = _run_cmd(
+            "freight-morning-harvest",
+            [PY, str(ROOT / "scripts" / "fb_group_harvester.py"), "--cdp", "http://127.0.0.1:9222", "--api", API_BASE, "--max-leads", "10", "--live"],
+            scheduler,
+        )
+        saved = re.findall(r"\[SAVED #\d+\]\s*([^\n|]+)", res.stdout or "")
+        if saved:
+            _send_tg(f"FB Search: nakahanap ng {len(saved)} bagong forwarders:\n" + "\n".join(f"• {n.strip()}" for n in saved[:8]))
+
+    def fb_autochat():
+        res = _run_cmd(
+            "freight-fb-autochat",
+            [PY, str(ROOT / "scripts" / "fb_auto_chatter.py"), "--cdp", "http://127.0.0.1:9222", "--api", API_BASE, "--max-dms", "3", "--live", "--jitter"],
+            scheduler,
+        )
+        sent = re.findall(r"\[SENT LIVE\]\s*([^(]+)", res.stdout or "")
+        if sent:
+            _send_tg("FB Outreach: na-message na sina:\n" + "\n".join(f"• {n.strip()}" for n in sent[:6]))
+
+    def fb_watcher():
+        res = _run_cmd(
+            "freight-messenger-watcher",
+            [PY, str(ROOT / "scripts" / "fb_messenger_watcher.py"), "--cdp", "http://127.0.0.1:9222", "--api", API_BASE, "--max-replies", "35", "--live"],
+            scheduler,
+        )
+        out = res.stdout or ""
+        if res.returncode == 0 and "[SENT " not in out and "CHECKPOINT" not in out:
+            subprocess.run(
+                [PY, str(ROOT / "scripts" / "idle_worker.py"), "--channel", "facebook", "--api", API_BASE, "--live"],
+                cwd=str(ROOT), env=_base_env(), capture_output=True, text=True, timeout=300,
+            )
+
+    def fb_organic():
+        _run_cmd(
+            "freight-fb-organic",
+            [PY, str(ROOT / "scripts" / "fb_organic_activity.py"), "--cdp", "http://127.0.0.1:9222", "--api", API_BASE, "--live", "--jitter"],
+            scheduler,
+        )
+
+    def ali_harvest():
+        res = _run_cmd(
+            "freight-alibaba-harvest",
+            [PY, str(ROOT / "scripts" / "alibaba_harvester.py"), "--cdp", "http://127.0.0.1:9223", "--api", API_BASE, "--max-leads", "8", "--live"],
+            scheduler,
+        )
+        saved = re.findall(r"\[SAVED ALIBABA #\d+\]\s*([^|]+)", res.stdout or "")
+        if saved:
+            _send_tg(f"Alibaba Search: nakahanap ng {len(saved)} bagong forwarders:\n" + "\n".join(f"• {n.strip()}" for n in saved[:8]))
+
+    def ali_autochat():
+        res = _run_cmd(
+            "freight-alibaba-autochat",
+            [PY, str(ROOT / "scripts" / "alibaba_chatter.py"), "--cdp", "http://127.0.0.1:9223", "--api", API_BASE, "--max-dms", "2", "--live"],
+            scheduler,
+        )
+        sent = re.findall(r"\[SENT LIVE ALIBABA\]\s*#\d+\s*([^:]+):", res.stdout or "")
+        if sent:
+            _send_tg("Alibaba Outreach: na-message na sina:\n" + "\n".join(f"• {n.strip()}" for n in sent[:6]))
+
+    def ali_watcher():
+        res = _run_cmd(
+            "freight-alibaba-watcher",
+            [PY, str(ROOT / "scripts" / "alibaba_watcher.py"), "--cdp", "http://127.0.0.1:9223", "--api", API_BASE, "--max-replies", "20", "--live", "--jitter"],
+            scheduler,
+        )
+        out = res.stdout or ""
+        if res.returncode == 0 and "[SENT LIVE ALIBABA" not in out and "GATE HIT" not in out:
+            idle_res = subprocess.run(
+                [PY, str(ROOT / "scripts" / "idle_worker.py"), "--channel", "alibaba", "--api", API_BASE, "--live"],
+                cwd=str(ROOT), env=_base_env(), capture_output=True, text=True, timeout=300,
+            )
+            if (idle_res.stdout or "").strip():
+                _send_tg(idle_res.stdout.strip())
+
+    def daily_learning():
+        _run_cmd(
+            "freight-daily-learning",
+            [PY, str(ROOT / "scripts" / "daily_learning_digest.py"), "--api", API_BASE, "--live", "--run-harness"],
+            scheduler,
+            timeout_s=900,
+        )
+
+    scheduler.add_job(fb_harvest, CronTrigger(hour="9,14", minute="0", timezone=TZ), id="freight-morning-harvest", max_instances=1)
+    scheduler.add_job(fb_autochat, CronTrigger(hour="11,15", minute="0", timezone=TZ), id="freight-fb-autochat", max_instances=1)
+    scheduler.add_job(fb_watcher, CronTrigger(hour="9-20", minute="*/5", timezone=TZ), id="freight-messenger-watcher", max_instances=1)
+    scheduler.add_job(fb_organic, CronTrigger(hour="10,13,16", minute="15", timezone=TZ), id="freight-fb-organic", max_instances=1)
+    scheduler.add_job(ali_harvest, CronTrigger(hour="9,14", minute="33", timezone=TZ), id="freight-alibaba-harvest", max_instances=1)
+    scheduler.add_job(ali_autochat, CronTrigger(hour="10,13,16", minute="33", timezone=TZ), id="freight-alibaba-autochat", max_instances=1)
+    scheduler.add_job(ali_watcher, CronTrigger(hour="9-20", minute="*/5", timezone=TZ), id="freight-alibaba-watcher", max_instances=1)
+    scheduler.add_job(daily_learning, CronTrigger(hour="18", minute="0", timezone=TZ), id="freight-daily-learning", max_instances=1)
+
+
+def _handle_telegram_text(text: str) -> str:
+    low = (text or "").strip().lower()
+    if not low:
+        return ""
+    if any(k in low for k in ("pause", "tigil", "stop bot")):
+        httpx.post(f"{API_BASE}/api/settings/pause", timeout=10, trust_env=False)
+        return "⏸️ Naka-PAUSE na muna ang FB at Alibaba automation. Sabihan mo lang ako ng 'resume' pag itutuloy na."
+    if any(k in low for k in ("resume", "tuloy", "start bot")):
+        httpx.post(f"{API_BASE}/api/settings/resume", timeout=10, trust_env=False)
+        return "▶️ Tuloy na ulit ang FB at Alibaba autopilot!"
+    if any(k in low for k in ("excel", "export", "xlsx", "digest")):
+        httpx.post(f"{API_BASE}/api/export/telegram-digest", timeout=30, trust_env=False)
+        return "📊 Pinadala ko na ang latest Excel comparison report!"
+    m_app = re.search(r"approve\s+rule\s*#?(\d+)", low)
+    if m_app:
+        idx = m_app.group(1)
+        r = subprocess.run(
+            [PY, str(ROOT / "scripts" / "daily_learning_digest.py"), "--approve", idx],
+            cwd=str(ROOT), env=_base_env(), capture_output=True, text=True, timeout=60,
+        )
+        return f"✅ Na-approve na ang rule #{idx} (live na agad, no redeploy needed)!\n{(r.stdout or '').strip()[:300]}"
+    m_add = re.match(r"^(?:add\s+rule|dagdag\s+rule)[:\s]+(.+)$", (text or "").strip(), re.IGNORECASE)
+    if m_add:
+        rule_txt = m_add.group(1).strip()
+        r = subprocess.run(
+            [PY, str(ROOT / "scripts" / "daily_learning_digest.py"), "--add-rule", rule_txt],
+            cwd=str(ROOT), env=_base_env(), capture_output=True, text=True, timeout=60,
+        )
+        return f"✅ Naidagdag na agad sa live AI rules (walang redeploy!):\n• {rule_txt}"
+    # Default fast Taglish status snapshot (<0.3s)
+    r = subprocess.run(
+        [PY, str(ROOT / "scripts" / "quick_status.py")],
+        cwd=str(ROOT), env=_base_env(), capture_output=True, text=True, timeout=20,
+    )
+    out = (r.stdout or "").strip()
+    return out or "Aktibo ang FreightAgent PH Cloud! Sabihin lang ang 'update', 'excel', 'pause', o 'resume'."
+
+
+def _telegram_poll_loop(stop_evt: threading.Event) -> None:
+    token = (os.environ.get("TELEGRAM_BOT_TOKEN") or "").strip()
+    allowed_chat = (os.environ.get("TELEGRAM_CHAT_ID") or "").strip()
+    if not token or os.environ.get("CLOUD_TELEGRAM_POLLER", "1") != "1":
+        return
+    offset = 0
+    tg_base = f"https://api.telegram.org/bot{token}"
+    transport = httpx.HTTPTransport(local_address="0.0.0.0")
+    print("[CLOUD-TG] Telegram boss poller active.", flush=True)
+    with httpx.Client(transport=transport, timeout=35.0) as client:
+        while not stop_evt.is_set():
+            try:
+                resp = client.get(f"{tg_base}/getUpdates", params={"timeout": 25, "offset": offset})
+                if resp.status_code != 200:
+                    time.sleep(5)
+                    continue
+                for upd in resp.json().get("result") or []:
+                    offset = max(offset, int(upd.get("update_id", 0)) + 1)
+                    msg = upd.get("message") or {}
+                    chat_id = str((msg.get("chat") or {}).get("id") or "")
+                    if allowed_chat and chat_id != allowed_chat:
+                        continue
+                    txt = (msg.get("text") or "").strip()
+                    if not txt or txt.startswith("/new") or txt.startswith("/start"):
+                        if txt.startswith("/start"):
+                            client.post(f"{tg_base}/sendMessage", json={"chat_id": chat_id, "text": "Ready na ang FreightAgent PH Cloud! Mag-chat lang ng 'update', 'excel', 'pause', o 'resume'."})
+                        continue
+                    reply = _handle_telegram_text(txt)
+                    if reply:
+                        client.post(f"{tg_base}/sendMessage", json={"chat_id": chat_id, "text": reply[:4000]})
+            except Exception:
+                time.sleep(5)
+
+
+def main() -> None:
+    # Wait for FastAPI health before starting cron jobs
+    for _ in range(40):
+        try:
+            r = httpx.get(f"{API_BASE}/api/health", timeout=3.0, trust_env=False)
+            if r.status_code == 200:
+                break
+        except Exception:
+            pass
+        time.sleep(1.5)
+
+    scheduler = BackgroundScheduler(timezone=TZ)
+    make_jobs(scheduler)
+    scheduler.start()
+    _write_schedule_snapshot(scheduler)
+    print(f"[CLOUD-SCHED] Started {len(scheduler.get_jobs())} autopilot jobs (TZ={TZ}, API={API_BASE})", flush=True)
+
+    stop_evt = threading.Event()
+    tg_thread = threading.Thread(target=_telegram_poll_loop, args=(stop_evt,), daemon=True)
+    tg_thread.start()
+
+    def _handle_sig(_signum, _frame):
+        stop_evt.set()
+        scheduler.shutdown(wait=False)
+        sys.exit(0)
+
+    signal.signal(signal.SIGTERM, _handle_sig)
+    signal.signal(signal.SIGINT, _handle_sig)
+
+    while not stop_evt.is_set():
+        _write_schedule_snapshot(scheduler)
+        stop_evt.wait(60)
+
+
+if __name__ == "__main__":
+    main()

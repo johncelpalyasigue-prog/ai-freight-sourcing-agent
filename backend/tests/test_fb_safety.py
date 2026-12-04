@@ -1,0 +1,102 @@
+"""Unit tests for scripts/fb_safety.py hard safety gates."""
+import sys
+from pathlib import Path
+
+SCRIPTS_DIR = str(Path(__file__).resolve().parents[2] / "scripts")
+if SCRIPTS_DIR not in sys.path:
+    sys.path.insert(0, SCRIPTS_DIR)
+
+from app.services.chat_reviewer import deterministic_review  # noqa: E402
+from fb_safety import (  # noqa: E402
+    detect_needs_human_escalation,
+    is_junk_company_name,
+    validate_outbound_reply,
+)
+
+
+def test_validate_outbound_blocks_chinese_unmirrored_tagalog_and_arguing():
+    # ZERO Chinese outbound on FB/Alibaba — even if forwarder wrote Chinese!
+    ok, reason = validate_outbound_reply(
+        "收到，无电池纸箱包装。请提供中国仓库地址。",
+        "YDL International Freight Forwarding Co., Ltd.",
+        "你是中国人吗？",
+    )
+    assert not ok
+    assert reason == "forbidden_chinese_outbound"
+
+    # Forwarder wrote English (even with 'Philippines' in name like YC Philippines Logistics) -> Tagalog MUST be blocked!
+    ok2, reason2 = validate_outbound_reply(
+        "Walang built-in battery po, pure general cargo lang.",
+        "YC Philippines Logistics",
+        "Does it have a built-in battery?",
+    )
+    assert not ok2
+    assert reason2 == "unexpected_tagalog_without_forwarder_tagalog"
+
+    # Argumentative / wrong-identity phrase -> BLOCKED!
+    ok_arg, reason_arg = validate_outbound_reply(
+        "I am Chinese buyer. We insist on COD and do not accept prepayment.",
+        "YDL International Freight Forwarding Co., Ltd.",
+        "We do not accept COD",
+    )
+    assert not ok_arg
+    assert reason_arg == "argumentative_or_wrong_identity"
+
+    # Clean English reply -> PASS!
+    ok3, reason3 = validate_outbound_reply(
+        "No, we are a Philippine-based buyer in Quezon City. Noted on your payment terms—could you share your PH contact person and number?",
+        "YDL International Freight Forwarding Co., Ltd.",
+        "你是中国人吗？",
+    )
+    assert ok3 and reason3 == "ok"
+
+    # Taglish reply allowed ONLY when forwarder themselves wrote Tagalog!
+    ok4, reason4 = validate_outbound_reply(
+        "Hi po! Corrugated boxes lang, no batteries. Pwede po makahingi ng airfreight rate per kg?",
+        "BH Logistic Philippines",
+        "Yes po we ship lighting",
+    )
+    assert ok4 and reason4 == "ok"
+
+    # Layer-1 Chat Reviewer checks match exact rules
+    rev_ok, rev_issues = deterministic_review("Walang battery po, general cargo lang.", "Does it have a built-in battery?", channel="facebook")
+    assert not rev_ok and "unexpected_tagalog_without_forwarder_tagalog" in rev_issues
+    rev_ok2, rev_issues2 = deterministic_review("No batteries, general cargo in corrugated boxes. What is your LCL rate per CBM?", "Does it have a built-in battery?", channel="facebook")
+    assert rev_ok2 and not rev_issues2
+
+
+def test_validate_outbound_blocks_hc_inspection_and_home_feed_artifacts():
+    ok_hc, r_hc = validate_outbound_reply(
+        "Please deliver DDP to HC Warehouse.", "CargoBoss Philippines", "Sure"
+    )
+    assert not ok_hc and r_hc == "forbidden_hc_mention"
+
+    # 40HC container size MUST still be allowed
+    ok_40hc, _ = validate_outbound_reply(
+        "Do you offer FCL 40HC rates to Baesa, Quezon City?", "CargoBoss Philippines", "Yes"
+    )
+    assert ok_40hc
+
+    ok_insp, r_insp = validate_outbound_reply(
+        "Do you offer free cargo inspection?", "CargoBoss Philippines", "Sure"
+    )
+    assert not ok_insp and r_insp == "forbidden_inspection_mention"
+
+    ok_story, r_story = validate_outbound_reply(
+        "Create story Jayvin Marabut", "CargoBoss Philippines", "Sure"
+    )
+    assert not ok_story and r_story == "forbidden_artifact_text"
+
+
+def test_needs_human_escalation_and_junk_names():
+    assert detect_needs_human_escalation("Are you a bot?") == "bot_or_ai_question"
+    assert detect_needs_human_escalation("Please stop messaging us") == "stop_or_optout"
+    assert detect_needs_human_escalation("Please send your DTI permit and sign a contract") == "legal_or_docs_request"
+    assert detect_needs_human_escalation("Create story Cyrus Vince") == "leaked_feed_chrome"
+    assert detect_needs_human_escalation("PHP 330 per kg, Guangzhou warehouse") is None
+
+    assert is_junk_company_name("China")
+    assert is_junk_company_name("中国")
+    assert is_junk_company_name("Shipping from China to Philippines (2026 Guide): Cost, Time & Air/Sea Freight")
+    assert not is_junk_company_name("BH Logistic Philippines")
+    assert not is_junk_company_name("YDL International Freight Forwarding Co., Ltd.")
