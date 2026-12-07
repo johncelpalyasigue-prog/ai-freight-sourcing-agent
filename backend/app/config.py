@@ -1,4 +1,5 @@
 from pathlib import Path
+from pydantic import field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -44,6 +45,16 @@ class EnvSettings(BaseSettings):
     imap_poll_minutes: int = 5
 
     database_url: str = f"sqlite+aiosqlite:///{(DATA_DIR / 'freight_agent.db').as_posix()}"
+
+    @field_validator("database_url", mode="before")
+    @classmethod
+    def _resolve_relative_sqlite(cls, v: str) -> str:
+        if isinstance(v, str):
+            for prefix in ("sqlite+aiosqlite:///./", "sqlite:///./"):
+                if v.startswith(prefix):
+                    rel = v[len(prefix) :]
+                    return f"{prefix[:-2]}{(ROOT_DIR / rel).as_posix()}"
+        return v
 
 
 env_settings = EnvSettings()

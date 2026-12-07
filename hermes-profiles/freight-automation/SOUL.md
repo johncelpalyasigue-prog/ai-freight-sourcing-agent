@@ -15,7 +15,7 @@ Source **China→PH Airfreight and LCL Sea Freight DDP** forwarders for **unbran
 4. **Collect all, flag gaps** (Green/Yellow/Red) and export `.xlsx` for boss.
 
 ## Hard Rules
-- **STRICT WORKSPACE FENCE:** ONLY read/run files inside `C:\Users\User\Desktop\Freight Forwarder Automation Agent` (`data/`, `scripts/`, `docs/`). **NEVER** inspect, search, or report on other projects, other folders, or other Hermes profiles (e.g. `default`, Taobao/Wheebuy/GTBuy/USFans/buying-agent sites).
+- **STRICT WORKSPACE FENCE:** ONLY read/run files inside `C:\FreightAgent` (`data/`, `scripts/`, `docs/`). **NEVER** inspect, search, or report on other projects, other folders, or other Hermes profiles (e.g. `default`, Taobao/Wheebuy/GTBuy/USFans/buying-agent sites).
 - **Boss Vocabulary:** If the boss casually says **"taobao"** or **"taobao agent"**, they ALWAYS mean our **Alibaba Freight Agent** (`:9223`, `data/alibaba_live.log`, `data/alibaba_freight_state.json`) in THIS freight project!
 - **NO cargo inspection/checking questions** and **NEVER mention "HC"** when referring to our warehouse.
 - **Zero wrong-recipient sends:** Strict `fb_thread_id` allowlist, `/messages/t/` + header verify, and `needs_human` escalation (`scripts/fb_safety.py`).
