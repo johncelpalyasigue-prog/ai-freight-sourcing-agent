@@ -21,6 +21,13 @@ Back to [[How It Works]]
 3. **Dedicated Facebook Chrome (`:9222`):** Double-click **`launch_fb_browser.bat`** → opens isolated profile `C:\SBAutomation\FreightFB` (keep hands-off while FB crons are active; ideal to use a dedicated work FB account).
 4. **Dedicated Alibaba Chrome (`:9223`):** Double-click **`launch_alibaba_browser.bat`** → opens isolated profile `C:\SBAutomation\FreightAlibaba` (runs concurrently with Facebook with zero lock collisions).
 
+### Startup vs. Autopilot Behavior (What Happens Right When You Open the App)
+- **Opening `start.bat` ONLY:** Starts the **FastAPI Backend + Dashboard (`:8000`)** only. It does **NOT** launch Facebook Chrome (`:9222`), Alibaba Chrome (`:9223`), or the Hermes/Autopilot scheduler.
+- **Opening `start_autopilot.bat`** *(or having `Hermes_Gateway` Scheduled Task running + both Chrome windows open)*: Launches all 4 components, **but intentionally does NOT blast actions at second 0** — it follows the safe clock-based PH schedule (`9:00 AM – 8:00 PM`):
+  - **Within 1–5 minutes** (at the next `:00 / :05 / :10 ...` mark between `9 AM – 8 PM`): both `freight-messenger-watcher` and `freight-alibaba-watcher` wake up, check replies first, and trigger Smart Idle-Fill (1 DM or auto-search if quiet and under daily cap).
+  - **Outside `9:00 AM – 8:00 PM`:** Stays quietly parked until `9:00 AM` next day (unless you manually click a trigger button inside **Live Browser View**).
+  - **If `Pause Agent` is active** in the Dashboard top bar: **nothing runs** until you click **Resume Agent**.
+
 ---
 
 ## 2. Settings & Campaign Checklist
@@ -28,7 +35,7 @@ Back to [[How It Works]]
 Open **Settings & Campaign** in the left sidebar and configure each section:
 
 ### Campaign Cargo & Destination Profile
-- **Product Name:** `Unbranded indoor LED lighting fixtures`
+- **Product Name:** `Unbranded lighting fixtures` *(NO `"LED"` phrasing, NO FCL)*
 - **Product Specs:** `No brand (unbranded), NO batteries, NO magnets, NO chemicals, NO liquid substances; corrugated box packaging; no fixed dimensions/weight/photos yet`
 - **Preferred China Hubs:** `Guangzhou, Foshan, Zhongshan (Guzhen), Shenzhen, Yiwu`
 - **PH Destination Name:** `our warehouse in Baesa, Quezon City` *(STRICT RULE: NEVER write `"HC"` or `"HC Warehouse"` in outgoing messages)*
@@ -66,7 +73,7 @@ Open **Settings & Campaign** in the left sidebar and configure each section:
 
 - **Global Pause Kill-Switch (`POST /api/scheduler/pause` & `data/automation_paused.flag`):** Instantly stops ALL automation — Watchdog (`health_watchdog.py`), FB Harvester/Chatter/Watcher/Organic, and Alibaba (`:9223`) scripts will exit cleanly and **will NOT relaunch Chrome** while paused.
 - **Hard Pre-Send Safety Gates (`scripts/fb_safety.py`):** Strict `fb_thread_id` allowlist, `/messages/t/` URL + active chat header verify, auto-close floating mini-chats, final outbound language/content sanity lock, and instant Telegram `[NEEDS_HUMAN]` alerts (`POST /api/export/telegram-alert`).
-- **Daily Caps:** Email `20/day`; Facebook warm-up `5→8→12/day`; Alibaba `5/day`; any FB checkpoint (24h) or Alibaba login/CAPTCHA gate (12h) triggers an immediate pause + Telegram alert.
+- **Daily Caps:** Email `20/day`; Facebook warm-up `5→8→12/day`; Alibaba warm-up `6→8→12/day`; any FB checkpoint (24h) or Alibaba login/CAPTCHA gate (12h) triggers an immediate pause + Telegram alert.
 
 ---
 

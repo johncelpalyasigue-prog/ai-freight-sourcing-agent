@@ -25,6 +25,9 @@ foreach ($ProfileName in @("freight-automation", "freight-facebook-main-agent"))
         New-Item -ItemType Directory -Force -Path $Dst | Out-Null
     }
     Copy-Item -Path (Join-Path $Src "*") -Destination $Dst -Recurse -Force
+    # Keep freight-automation laser-focused (prevent Hermes from seeding 50+ unrelated bundled skills)
+    $Marker = Join-Path $Dst ".no-bundled-skills"
+    if (-not (Test-Path $Marker)) { New-Item -ItemType File -Force -Path $Marker | Out-Null }
 }
 
 # Ensure handoffs & task directories exist

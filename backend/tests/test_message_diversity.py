@@ -100,9 +100,11 @@ def test_human_helpers_and_image_attachment_support():
     assert "lcl" in detect_service_modes("China to PH Airfreight & LCL Sea Cargo 40HQ")
     assert "fcl" in detect_service_modes("China to PH Airfreight & LCL Sea Cargo 40HQ")
 
-    assert get_warmup_daily_cap({"first_live_date": "2026-12-03"}) == 5
-    assert get_warmup_daily_cap({"first_live_date": "2026-11-29"}) == 8
-    assert get_warmup_daily_cap({"first_live_date": "2026-11-20"}) == 12
+    from datetime import datetime, timedelta
+    today = datetime.now()
+    assert get_warmup_daily_cap({"first_live_date": today.strftime("%Y-%m-%d")}) == 5
+    assert get_warmup_daily_cap({"first_live_date": (today - timedelta(days=4)).strftime("%Y-%m-%d")}) == 8
+    assert get_warmup_daily_cap({"first_live_date": (today - timedelta(days=10)).strftime("%Y-%m-%d")}) == 12
 
     for ext in (".png", ".jpg", ".jpeg", ".webp", ".pdf", ".xlsx"):
         assert ext in ALLOWED_EXTENSIONS

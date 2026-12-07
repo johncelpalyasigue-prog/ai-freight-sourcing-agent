@@ -1,8 +1,10 @@
 """
-Cloud Autopilot Scheduler & Telegram Boss Bot for Single-Container Railway Deployment.
-Runs all Dual-Browser FB (:9222) + Alibaba (:9223) jobs on Asia/Manila time, writes
-data/cloud_schedule.json (read by Dashboard Live Browser Next Moves), and handles
-Telegram Boss commands ('update', 'excel', 'pause', 'resume', 'approve rule #1') 24/7.
+Portable Autopilot Scheduler & Telegram Boss Bot (Windows Other-PC & Railway Cloud).
+- Runs all 8 Dual-Browser FB (:9222) + Alibaba (:9223) jobs on Asia/Manila time.
+- Auto-reads Telegram & Qwen API settings directly from data/freight_agent.db if env vars are unset.
+- Writes data/cloud_schedule.json (displayed live in Dashboard Live Browser 'Next Moves').
+- Handles Telegram Boss commands ('update', 'excel', 'pause', 'resume', 'add rule', 'approve rule #1')
+  PLUS fast (<3s) Qwen 3.8 Flash Taglish Q&A strictly grounded in live SQLite stats & schedule.
 """
 from __future__ import annotations
 
@@ -10,6 +12,7 @@ import json
 import os
 import re
 import signal
+import sqlite3
 import subprocess
 import sys
 import threading
@@ -25,6 +28,7 @@ from apscheduler.triggers.cron import CronTrigger
 
 ROOT = Path(__file__).resolve().parents[1]
 DATA_DIR = ROOT / "data"
+DB_PATH = DATA_DIR / "freight_agent.db"
 SCHEDULE_FILE = DATA_DIR / "cloud_schedule.json"
 PY = sys.executable
 TZ = ZoneInfo(os.environ.get("TZ", "Asia/Manila"))
@@ -36,6 +40,30 @@ _LOCK = threading.Lock()
 
 def _base_env() -> dict[str, str]:
     return {**os.environ, "NO_PROXY": "127.0.0.1,localhost", "FREIGHT_API_BASE": API_BASE}
+
+
+def _load_db_settings() -> dict[str, str]:
+    """Reads Qwen + Telegram config from data/freight_agent.db so zero .env setup is needed on a new PC."""
+    out: dict[str, str] = {}
+    if not DB_PATH.exists():
+        return out
+    try:
+        conn = sqlite3.connect(str(DB_PATH))
+        conn.row_factory = sqlite3.Row
+        row = conn.execute(
+            "SELECT llm_base_url, llm_api_key, llm_model, telegram_bot_token, telegram_chat_id, telegram_enabled "
+            "FROM app_settings WHERE id=1"
+        ).fetchone()
+        conn.close()
+        if row:
+            for k in ("llm_base_url", "llm_api_key", "llm_model", "telegram_bot_token", "telegram_chat_id"):
+                val = (str(row[k]) if row[k] is not None else "").strip()
+                if val:
+                    out[k] = val
+            out["telegram_enabled"] = "true" if row["telegram_enabled"] else "false"
+    except Exception:
+        pass
+    return out
 
 
 def _send_tg(text: str) -> None:
@@ -72,7 +100,7 @@ def _write_schedule_snapshot(scheduler: BackgroundScheduler) -> None:
 
 
 def _run_cmd(job_name: str, cmd: list[str], scheduler: BackgroundScheduler, timeout_s: int = 600) -> subprocess.CompletedProcess[str]:
-    print(f"[{datetime.now(TZ).strftime('%H:%M:%S')}] [CLOUD-SCHED] Running {job_name} ...", flush=True)
+    print(f"[{datetime.now(TZ).strftime('%H:%M:%S')}] [AUTOPILOT] Running {job_name} ...", flush=True)
     try:
         res = subprocess.run(cmd, cwd=str(ROOT), env=_base_env(), capture_output=True, text=True, timeout=timeout_s)
         status = "ok" if res.returncode == 0 else "error"
@@ -184,15 +212,80 @@ def make_jobs(scheduler: BackgroundScheduler) -> None:
     scheduler.add_job(daily_learning, CronTrigger(hour="18", minute="0", timezone=TZ), id="freight-daily-learning", max_instances=1)
 
 
+def _get_quick_status_text() -> str:
+    r = subprocess.run(
+        [PY, str(ROOT / "scripts" / "quick_status.py")],
+        cwd=str(ROOT), env=_base_env(), capture_output=True, text=True, timeout=20,
+    )
+    return (r.stdout or "").strip()
+
+
+def _ask_qwen_boss_reply(user_question: str, status_snapshot: str) -> str:
+    """1-shot (<3s) Qwen 3.8 Flash Taglish reply strictly grounded in live FreightAgent PH data."""
+    cfg = _load_db_settings()
+    api_key = (os.environ.get("LLM_API_KEY") or cfg.get("llm_api_key") or "").strip()
+    if not api_key:
+        return status_snapshot or "Aktibo ang FreightAgent PH! Mag-chat ng 'update', 'excel', 'pause', o 'resume'."
+    base_url = (os.environ.get("LLM_BASE_URL") or cfg.get("llm_base_url") or "https://dashscope-intl.aliyuncs.com/compatible-mode/v1").rstrip("/")
+    model = (os.environ.get("LLM_MODEL") or cfg.get("llm_model") or "qwen3.8-flash").strip()
+
+    sched_summary = ""
+    if SCHEDULE_FILE.exists():
+        try:
+            sj = json.loads(SCHEDULE_FILE.read_text(encoding="utf-8"))
+            lines = [f"- {j['name']}: next={j.get('next_run_at')} last={j.get('last_status') or 'pending'}" for j in (sj.get("jobs") or [])]
+            sched_summary = "\n".join(lines)
+        except Exception:
+            pass
+
+    now_str = datetime.now(TZ).strftime("%Y-%m-%d %I:%M %p PHT")
+    sys_prompt = (
+        "Ikaw ang FreightAgent PH procurement assistant para sa China-to-Philippines Airfreight & LCL DDP "
+        "(unbranded lighting fixtures papuntang Baesa, Quezon City 1106). "
+        "Sumagot sa maikli, malinaw, at plain Taglish (walang dev jargon, walang script filenames, walang internal IDs). "
+        "Kung binanggit ni boss ang 'taobao', ang tinutukoy niya ay ang ALIBABA freight agent natin. "
+        "Gumamit LAMANG ng totoong datos sa ibaba — huwag mag-imbento ng presyo o oras."
+    )
+    user_prompt = (
+        f"Current PH Time: {now_str}\n\n"
+        f"LIVE PIPELINE SNAPSHOT:\n{status_snapshot[:2400]}\n\n"
+        f"LIVE SCHEDULE:\n{sched_summary[:1000]}\n\n"
+        f"Tanong ni Boss: {user_question}"
+    )
+    try:
+        with httpx.Client(timeout=25.0) as c:
+            resp = c.post(
+                f"{base_url}/chat/completions",
+                headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
+                json={
+                    "model": model,
+                    "messages": [
+                        {"role": "system", "content": sys_prompt},
+                        {"role": "user", "content": user_prompt},
+                    ],
+                    "temperature": 0.3,
+                    "max_tokens": 360,
+                    "extra_body": {"enable_thinking": False},
+                },
+            )
+            if resp.status_code == 200:
+                ans = (resp.json()["choices"][0]["message"]["content"] or "").strip()
+                if ans:
+                    return ans
+    except Exception:
+        pass
+    return status_snapshot or "Aktibo ang FreightAgent PH! Mag-chat ng 'update', 'excel', 'pause', o 'resume'."
+
+
 def _handle_telegram_text(text: str) -> str:
     low = (text or "").strip().lower()
     if not low:
         return ""
     if any(k in low for k in ("pause", "tigil", "stop bot")):
-        httpx.post(f"{API_BASE}/api/settings/pause", timeout=10, trust_env=False)
+        httpx.post(f"{API_BASE}/api/scheduler/pause", timeout=10, trust_env=False)
         return "⏸️ Naka-PAUSE na muna ang FB at Alibaba automation. Sabihan mo lang ako ng 'resume' pag itutuloy na."
     if any(k in low for k in ("resume", "tuloy", "start bot")):
-        httpx.post(f"{API_BASE}/api/settings/resume", timeout=10, trust_env=False)
+        httpx.post(f"{API_BASE}/api/scheduler/resume", timeout=10, trust_env=False)
         return "▶️ Tuloy na ulit ang FB at Alibaba autopilot!"
     if any(k in low for k in ("excel", "export", "xlsx", "digest")):
         httpx.post(f"{API_BASE}/api/export/telegram-digest", timeout=30, trust_env=False)
@@ -204,33 +297,33 @@ def _handle_telegram_text(text: str) -> str:
             [PY, str(ROOT / "scripts" / "daily_learning_digest.py"), "--approve", idx],
             cwd=str(ROOT), env=_base_env(), capture_output=True, text=True, timeout=60,
         )
-        return f"✅ Na-approve na ang rule #{idx} (live na agad, no redeploy needed)!\n{(r.stdout or '').strip()[:300]}"
+        return f"✅ Na-approve na ang rule #{idx} (live na agad)!\n{(r.stdout or '').strip()[:300]}"
     m_add = re.match(r"^(?:add\s+rule|dagdag\s+rule)[:\s]+(.+)$", (text or "").strip(), re.IGNORECASE)
     if m_add:
         rule_txt = m_add.group(1).strip()
-        r = subprocess.run(
+        subprocess.run(
             [PY, str(ROOT / "scripts" / "daily_learning_digest.py"), "--add-rule", rule_txt],
             cwd=str(ROOT), env=_base_env(), capture_output=True, text=True, timeout=60,
         )
-        return f"✅ Naidagdag na agad sa live AI rules (walang redeploy!):\n• {rule_txt}"
-    # Default fast Taglish status snapshot (<0.3s)
-    r = subprocess.run(
-        [PY, str(ROOT / "scripts" / "quick_status.py")],
-        cwd=str(ROOT), env=_base_env(), capture_output=True, text=True, timeout=20,
-    )
-    out = (r.stdout or "").strip()
-    return out or "Aktibo ang FreightAgent PH Cloud! Sabihin lang ang 'update', 'excel', 'pause', o 'resume'."
+        return f"✅ Naidagdag na agad sa live AI rules:\n• {rule_txt}"
+
+    snapshot = _get_quick_status_text()
+    if low in ("update", "status", "kamusta", "ilan na", "summary"):
+        return snapshot or "Aktibo ang FreightAgent PH! Mag-chat ng 'update', 'excel', 'pause', o 'resume'."
+    return _ask_qwen_boss_reply(text, snapshot)
 
 
 def _telegram_poll_loop(stop_evt: threading.Event) -> None:
-    token = (os.environ.get("TELEGRAM_BOT_TOKEN") or "").strip()
-    allowed_chat = (os.environ.get("TELEGRAM_CHAT_ID") or "").strip()
+    cfg = _load_db_settings()
+    token = (os.environ.get("TELEGRAM_BOT_TOKEN") or cfg.get("telegram_bot_token") or "").strip()
+    allowed_chat = (os.environ.get("TELEGRAM_CHAT_ID") or cfg.get("telegram_chat_id") or "").strip()
     if not token or os.environ.get("CLOUD_TELEGRAM_POLLER", "1") != "1":
+        print("[AUTOPILOT-TG] Telegram poller disabled or token missing.", flush=True)
         return
     offset = 0
     tg_base = f"https://api.telegram.org/bot{token}"
     transport = httpx.HTTPTransport(local_address="0.0.0.0")
-    print("[CLOUD-TG] Telegram boss poller active.", flush=True)
+    print(f"[AUTOPILOT-TG] Telegram boss poller active (chat_id={allowed_chat or 'any'}).", flush=True)
     with httpx.Client(transport=transport, timeout=35.0) as client:
         while not stop_evt.is_set():
             try:
@@ -247,7 +340,10 @@ def _telegram_poll_loop(stop_evt: threading.Event) -> None:
                     txt = (msg.get("text") or "").strip()
                     if not txt or txt.startswith("/new") or txt.startswith("/start"):
                         if txt.startswith("/start"):
-                            client.post(f"{tg_base}/sendMessage", json={"chat_id": chat_id, "text": "Ready na ang FreightAgent PH Cloud! Mag-chat lang ng 'update', 'excel', 'pause', o 'resume'."})
+                            client.post(
+                                f"{tg_base}/sendMessage",
+                                json={"chat_id": chat_id, "text": "Ready na ang FreightAgent PH! Mag-chat lang ng 'update', 'excel', 'pause', 'resume', o kahit anong tanong tungkol sa quotes."},
+                            )
                         continue
                     reply = _handle_telegram_text(txt)
                     if reply:
@@ -257,7 +353,6 @@ def _telegram_poll_loop(stop_evt: threading.Event) -> None:
 
 
 def main() -> None:
-    # Wait for FastAPI health before starting cron jobs
     for _ in range(40):
         try:
             r = httpx.get(f"{API_BASE}/api/health", timeout=3.0, trust_env=False)
@@ -271,7 +366,7 @@ def main() -> None:
     make_jobs(scheduler)
     scheduler.start()
     _write_schedule_snapshot(scheduler)
-    print(f"[CLOUD-SCHED] Started {len(scheduler.get_jobs())} autopilot jobs (TZ={TZ}, API={API_BASE})", flush=True)
+    print(f"[AUTOPILOT] Started {len(scheduler.get_jobs())} jobs (TZ={TZ}, API={API_BASE})", flush=True)
 
     stop_evt = threading.Event()
     tg_thread = threading.Thread(target=_telegram_poll_loop, args=(stop_evt,), daemon=True)
