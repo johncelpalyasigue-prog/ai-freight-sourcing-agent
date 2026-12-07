@@ -7,7 +7,7 @@ version: 1.2.0
 # freight-ops
 
 Host: `http://127.0.0.1:8000` | Always set `$env:NO_PROXY = "127.0.0.1,localhost"`.
-Python: `C:\Users\User\Desktop\Freight Forwarder Automation Agent\backend\.venv\Scripts\python.exe`
+Python: `C:\FreightAgent\backend\.venv\Scripts\python.exe`
 
 ## Scripts
 - Harvest: `scripts\fb_group_harvester.py --max-leads 10 --live`

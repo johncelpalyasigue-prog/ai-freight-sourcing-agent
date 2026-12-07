@@ -18,15 +18,18 @@ from playwright.sync_api import sync_playwright
 
 from alibaba_harvester import detect_alibaba_gate, load_state, save_state
 from alibaba_human import (
+    ALIBABA_CONTACT_BUTTON_SELECTORS,
     connect_over_cdp_with_recovery,
+    find_visible_locator,
     get_alibaba_warmup_daily_cap,
     human_alibaba_between_dm_break,
-    human_click_in_frame,
     human_read_supplier_profile,
+    open_alibaba_supplier_composer,
+    send_alibaba_composer_message,
 )
 from alibaba_lock import alibaba_browser_lock, current_alibaba_lock_owner
 from alibaba_watcher import extract_contacts_from_text
-from fb_human import human_click_locator, human_idle, human_scroll, human_type
+from fb_human import human_type
 from fb_safety import is_automation_paused, is_junk_company_name, send_telegram_alert, validate_outbound_reply
 
 ALIBABA_FOLLOWUP_VARIANTS = (
@@ -154,64 +157,29 @@ def run_chatter(cdp_url: str, api_base: str, max_dms: int, live: bool, daily_cap
 
             # Read Company Profile naturally (6-11.5s scroll + dwell) before clicking Chat now
             human_read_supplier_profile(page, min_s=6.0, max_s=11.5)
-            chat_btn = page.locator(
-                'button:has-text("Chat now"), a:has-text("Chat now"), '
-                'button:has-text("Contact supplier"), a:has-text("Contact supplier")'
-            ).first
-            if chat_btn.count() == 0:
-                log_live(f"  [SKIP] {cname}: no Chat/Contact button found.")
-                continue
-
             if not live:
+                if find_visible_locator(page, ALIBABA_CONTACT_BUTTON_SELECTORS) is None:
+                    log_live(f"  [SKIP] {cname}: no Chat/Contact button found.")
+                    continue
                 log_live(f"  [DRY-RUN READY] {cname}: {msg_text[:110]}...")
                 sent_count += 1
                 continue
 
-            prev_tab_count = len(ctx.pages)
-            human_click_locator(page, chat_btn, timeout_ms=4000)
-            human_idle(page, 2.5, 4.5)
-
-            # Check if clicking opened a new tab (e.g. Contact supplier inquiry page)
-            target_page = ctx.pages[-1] if len(ctx.pages) > prev_tab_count else page
-            if target_page is not page:
-                try:
-                    target_page.wait_for_load_state("domcontentloaded", timeout=15000)
-                except Exception:
-                    pass
-            if detect_alibaba_gate(target_page):
+            target_page, composer_ctx, box, open_status = open_alibaba_supplier_composer(
+                ctx, page, detect_alibaba_gate
+            )
+            if open_status == "no_button":
+                log_live(f"  [SKIP] {cname}: no Chat/Contact button found.")
+                continue
+            if open_status == "gate_hit":
+                if target_page is not page:
+                    try:
+                        target_page.close()
+                    except Exception:
+                        pass
                 gate_hit = True
                 break
-
-            # Locate Alibaba OneTalk iframe (onetalk.alibaba.com) OR main-page composer
-            composer_ctx = None
-            box = None
-            deadline = time.time() + 12.0
-            while time.time() < deadline and box is None:
-                # 1. Prefer OneTalk / Message iframe when present
-                for fr in target_page.frames:
-                    if any(k in (fr.url or "").lower() for k in ("onetalk.alibaba.com", "message.alibaba.com")):
-                        cand = fr.locator('textarea.send-textarea, textarea, div[contenteditable="true"]').first
-                        try:
-                            if cand.count() > 0 and cand.is_visible():
-                                composer_ctx = fr
-                                box = cand
-                                break
-                        except Exception:
-                            pass
-                if box is not None:
-                    break
-                # 2. Fallback to any visible textarea / contenteditable on target_page
-                cand_main = target_page.locator('textarea.send-textarea, textarea, div[contenteditable="true"]').last
-                try:
-                    if cand_main.count() > 0 and cand_main.is_visible():
-                        composer_ctx = target_page
-                        box = cand_main
-                        break
-                except Exception:
-                    pass
-                target_page.wait_for_timeout(450)
-
-            if box is None or composer_ctx is None:
+            if open_status != "ready":
                 log_live(f"  [SKIP] {cname}: chat composer did not open.")
                 if target_page is not page:
                     try:
@@ -220,23 +188,17 @@ def run_chatter(cdp_url: str, api_base: str, max_dms: int, live: bool, daily_cap
                         pass
                 continue
 
-            human_click_in_frame(target_page, box, timeout_ms=4000)
-            human_type(target_page, msg_text)
-            target_page.wait_for_timeout(random.randint(750, 1550))
-            send_btn = composer_ctx.locator(
-                'button.send-tool-button, button:has-text("Send"), button[type="submit"]'
-            ).last
-            if send_btn.count() > 0 and send_btn.is_visible():
-                if not human_click_in_frame(target_page, send_btn, timeout_ms=4000):
-                    target_page.keyboard.press("Enter")
-            else:
-                target_page.keyboard.press("Enter")
-            target_page.wait_for_timeout(2000)
+            ok_send = send_alibaba_composer_message(
+                target_page, composer_ctx, box, msg_text, human_type, log_fn=log_live
+            )
             if target_page is not page:
                 try:
                     target_page.close()
                 except Exception:
                     pass
+            if not ok_send:
+                log_live(f"  [FAILED SEND] {cname}: Send button/delivery not confirmed — NOT marking sent.")
+                continue
 
             sent_count += 1
             state["daily_sent"][today] = sent_today + sent_count
@@ -252,6 +214,12 @@ def run_chatter(cdp_url: str, api_base: str, max_dms: int, live: bool, daily_cap
             log_live(f"  [SENT LIVE ALIBABA] #{fid} {cname}: {msg_text[:100]}...")
             if idx + 1 < len(targets):
                 human_alibaba_between_dm_break(page, min_s=35.0, max_s=72.0)
+
+        if sent_count > 0 and not gate_hit:
+            try:
+                page.goto("https://message.alibaba.com/", wait_until="domcontentloaded", timeout=35000)
+            except Exception:
+                pass
 
     if gate_hit:
         now_utc = datetime.now(timezone.utc)
@@ -336,53 +304,21 @@ def run_alibaba_followup(cdp_url: str, api_base: str, live: bool, min_hours: flo
             gate_hit = True
         else:
             human_read_supplier_profile(page, min_s=3.5, max_s=6.5)
-            chat_btn = page.locator(
-                'button:has-text("Chat now"), a:has-text("Chat now"), '
-                'button:has-text("Contact supplier"), a:has-text("Contact supplier")'
-            ).first
-            if chat_btn.count() > 0:
-                if not live:
+            if not live:
+                if find_visible_locator(page, ALIBABA_CONTACT_BUTTON_SELECTORS) is not None:
                     log_live(f"  [DRY-RUN FOLLOWUP READY] #{fid} {cname}: {msg_text[:90]}...")
                     sent = 1
-                else:
-                    prev_tabs = len(ctx.pages)
-                    human_click_locator(page, chat_btn, timeout_ms=4000)
-                    human_idle(page, 2.5, 4.0)
-                    target_page = ctx.pages[-1] if len(ctx.pages) > prev_tabs else page
-                    composer_ctx = None
-                    box = None
-                    deadline = time.time() + 12.0
-                    while time.time() < deadline and box is None:
-                        for fr in target_page.frames:
-                            if any(k in (fr.url or "").lower() for k in ("onetalk.alibaba.com", "message.alibaba.com")):
-                                cand = fr.locator('textarea.send-textarea, textarea, div[contenteditable="true"]').first
-                                try:
-                                    if cand.count() > 0 and cand.is_visible():
-                                        composer_ctx, box = fr, cand
-                                        break
-                                except Exception:
-                                    pass
-                        if box is not None:
-                            break
-                        target_page.wait_for_timeout(450)
-                    if box is not None and composer_ctx is not None:
-                        human_click_in_frame(target_page, box, timeout_ms=4000)
-                        human_type(target_page, msg_text)
-                        target_page.wait_for_timeout(random.randint(700, 1400))
-                        send_btn = composer_ctx.locator(
-                            'button.send-tool-button, button:has-text("Send"), button[type="submit"]'
-                        ).last
-                        if send_btn.count() > 0 and send_btn.is_visible():
-                            if not human_click_in_frame(target_page, send_btn, timeout_ms=4000):
-                                target_page.keyboard.press("Enter")
-                        else:
-                            target_page.keyboard.press("Enter")
-                        target_page.wait_for_timeout(2000)
-                        if target_page is not page:
-                            try:
-                                target_page.close()
-                            except Exception:
-                                pass
+            else:
+                target_page, composer_ctx, box, open_status = open_alibaba_supplier_composer(
+                    ctx, page, detect_alibaba_gate
+                )
+                if open_status == "gate_hit":
+                    gate_hit = True
+                elif open_status == "ready":
+                    ok_send = send_alibaba_composer_message(
+                        target_page, composer_ctx, box, msg_text, human_type, log_fn=log_live
+                    )
+                    if ok_send:
                         sent = 1
                         nudged = state.setdefault("nudged_ids", [])
                         if fid not in nudged:
@@ -393,11 +329,18 @@ def run_alibaba_followup(cdp_url: str, api_base: str, live: bool, min_hours: flo
                         state["last_followup_at"] = time.time()
                         save_state(state)
                         log_live(f"  [SENT LIVE FOLLOWUP] #{fid} {cname}: {msg_text[:95]}...")
-                        # Return cleanly to Alibaba inbox after follow-up
-                        try:
-                            page.goto("https://message.alibaba.com/", wait_until="domcontentloaded", timeout=35000)
-                        except Exception:
-                            pass
+                    else:
+                        log_live(f"  [FAILED FOLLOWUP SEND] #{fid} {cname}: Send not confirmed.")
+                if target_page is not page:
+                    try:
+                        target_page.close()
+                    except Exception:
+                        pass
+                # Return cleanly to Alibaba inbox after follow-up
+                try:
+                    page.goto("https://message.alibaba.com/", wait_until="domcontentloaded", timeout=35000)
+                except Exception:
+                    pass
 
     if gate_hit:
         now_utc = datetime.now(timezone.utc)

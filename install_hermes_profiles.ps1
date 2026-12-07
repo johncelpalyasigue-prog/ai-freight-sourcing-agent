@@ -30,6 +30,15 @@ foreach ($ProfileName in @("freight-automation", "freight-facebook-main-agent"))
     if (-not (Test-Path $Marker)) { New-Item -ItemType File -Force -Path $Marker | Out-Null }
 }
 
+# Ensure global Hermes scripts dir also receives shim scripts (--script lookup compatibility)
+$HermesRoot = Split-Path -Parent $HermesProfiles
+$RootScripts = Join-Path $HermesRoot "scripts"
+New-Item -ItemType Directory -Force -Path $RootScripts | Out-Null
+$ProfileScripts = Join-Path $SourceDir "freight-automation\scripts"
+if (Test-Path $ProfileScripts) {
+    Copy-Item -Path (Join-Path $ProfileScripts "*") -Destination $RootScripts -Recurse -Force
+}
+
 # Ensure handoffs & task directories exist
 New-Item -ItemType Directory -Force -Path (Join-Path $ProjectRoot "docs\handoffs") | Out-Null
 New-Item -ItemType Directory -Force -Path (Join-Path $ProjectRoot "data\fb_subagent_tasks") | Out-Null

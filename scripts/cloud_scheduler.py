@@ -17,16 +17,23 @@ import subprocess
 import sys
 import threading
 import time
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
 
 import httpx
+try:
+    from dotenv import load_dotenv
+except ImportError:
+    load_dotenv = None
+
 from apscheduler.schedulers.background import BackgroundScheduler
 from apscheduler.triggers.cron import CronTrigger
 
 ROOT = Path(__file__).resolve().parents[1]
+if load_dotenv is not None:
+    load_dotenv(ROOT / ".env")
 DATA_DIR = ROOT / "data"
 DB_PATH = DATA_DIR / "freight_agent.db"
 SCHEDULE_FILE = DATA_DIR / "cloud_schedule.json"
@@ -39,7 +46,13 @@ _LOCK = threading.Lock()
 
 
 def _base_env() -> dict[str, str]:
-    return {**os.environ, "NO_PROXY": "127.0.0.1,localhost", "FREIGHT_API_BASE": API_BASE}
+    return {
+        **os.environ,
+        "NO_PROXY": "127.0.0.1,localhost",
+        "FREIGHT_API_BASE": API_BASE,
+        "PYTHONIOENCODING": "utf-8",
+        "PYTHONUTF8": "1",
+    }
 
 
 def _load_db_settings() -> dict[str, str]:
@@ -99,10 +112,23 @@ def _write_schedule_snapshot(scheduler: BackgroundScheduler) -> None:
     tmp.replace(SCHEDULE_FILE)
 
 
+def _subproc_run(cmd: list[str], timeout_s: int) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        cmd,
+        cwd=str(ROOT),
+        env=_base_env(),
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=timeout_s,
+    )
+
+
 def _run_cmd(job_name: str, cmd: list[str], scheduler: BackgroundScheduler, timeout_s: int = 600) -> subprocess.CompletedProcess[str]:
     print(f"[{datetime.now(TZ).strftime('%H:%M:%S')}] [AUTOPILOT] Running {job_name} ...", flush=True)
     try:
-        res = subprocess.run(cmd, cwd=str(ROOT), env=_base_env(), capture_output=True, text=True, timeout=timeout_s)
+        res = _subproc_run(cmd, timeout_s)
         status = "ok" if res.returncode == 0 else "error"
         err = None if res.returncode == 0 else ((res.stderr or res.stdout or "").strip().splitlines()[-1:] or [f"exit {res.returncode}"])[0]
     except Exception as exc:
@@ -147,15 +173,12 @@ def make_jobs(scheduler: BackgroundScheduler) -> None:
         )
         out = res.stdout or ""
         if res.returncode == 0 and "[SENT " not in out and "CHECKPOINT" not in out:
-            subprocess.run(
-                [PY, str(ROOT / "scripts" / "idle_worker.py"), "--channel", "facebook", "--api", API_BASE, "--live"],
-                cwd=str(ROOT), env=_base_env(), capture_output=True, text=True, timeout=300,
-            )
+            _subproc_run([PY, str(ROOT / "scripts" / "idle_worker.py"), "--channel", "facebook", "--api", API_BASE, "--live"], 300)
 
     def fb_organic():
         _run_cmd(
             "freight-fb-organic",
-            [PY, str(ROOT / "scripts" / "fb_organic_activity.py"), "--cdp", "http://127.0.0.1:9222", "--api", API_BASE, "--live", "--jitter"],
+            [PY, str(ROOT / "scripts" / "fb_organic_activity.py"), "--cdp", "http://127.0.0.1:9222", "--jitter"],
             scheduler,
         )
 
@@ -187,36 +210,54 @@ def make_jobs(scheduler: BackgroundScheduler) -> None:
         )
         out = res.stdout or ""
         if res.returncode == 0 and "[SENT LIVE ALIBABA" not in out and "GATE HIT" not in out:
-            idle_res = subprocess.run(
-                [PY, str(ROOT / "scripts" / "idle_worker.py"), "--channel", "alibaba", "--api", API_BASE, "--live"],
-                cwd=str(ROOT), env=_base_env(), capture_output=True, text=True, timeout=300,
-            )
+            idle_res = _subproc_run([PY, str(ROOT / "scripts" / "idle_worker.py"), "--channel", "alibaba", "--api", API_BASE, "--live"], 300)
             if (idle_res.stdout or "").strip():
                 _send_tg(idle_res.stdout.strip())
 
     def daily_learning():
         _run_cmd(
             "freight-daily-learning",
-            [PY, str(ROOT / "scripts" / "daily_learning_digest.py"), "--api", API_BASE, "--live", "--run-harness"],
+            [PY, str(ROOT / "scripts" / "daily_learning_digest.py"), "--live", "--run-harness"],
             scheduler,
             timeout_s=900,
         )
 
+    def health_watchdog():
+        _run_cmd(
+            "freight-health-watchdog",
+            [PY, str(ROOT / "scripts" / "health_watchdog.py")],
+            scheduler,
+            timeout_s=120,
+        )
+
+    now_tz = datetime.now(TZ)
+    in_active_hours = 9 <= now_tz.hour <= 20
     scheduler.add_job(fb_harvest, CronTrigger(hour="9,14", minute="0", timezone=TZ), id="freight-morning-harvest", max_instances=1)
     scheduler.add_job(fb_autochat, CronTrigger(hour="11,15", minute="0", timezone=TZ), id="freight-fb-autochat", max_instances=1)
-    scheduler.add_job(fb_watcher, CronTrigger(hour="9-20", minute="*/5", timezone=TZ), id="freight-messenger-watcher", max_instances=1)
+    scheduler.add_job(
+        fb_watcher,
+        CronTrigger(hour="9-20", minute="*/5", timezone=TZ),
+        id="freight-messenger-watcher",
+        max_instances=1,
+        **({"next_run_time": now_tz + timedelta(seconds=3)} if in_active_hours else {}),
+    )
     scheduler.add_job(fb_organic, CronTrigger(hour="10,13,16", minute="15", timezone=TZ), id="freight-fb-organic", max_instances=1)
     scheduler.add_job(ali_harvest, CronTrigger(hour="9,14", minute="33", timezone=TZ), id="freight-alibaba-harvest", max_instances=1)
     scheduler.add_job(ali_autochat, CronTrigger(hour="10,13,16", minute="33", timezone=TZ), id="freight-alibaba-autochat", max_instances=1)
-    scheduler.add_job(ali_watcher, CronTrigger(hour="9-20", minute="*/5", timezone=TZ), id="freight-alibaba-watcher", max_instances=1)
+    scheduler.add_job(
+        ali_watcher,
+        CronTrigger(hour="9-20", minute="*/5", timezone=TZ),
+        id="freight-alibaba-watcher",
+        max_instances=1,
+        **({"next_run_time": now_tz + timedelta(seconds=6)} if in_active_hours else {}),
+    )
     scheduler.add_job(daily_learning, CronTrigger(hour="18", minute="0", timezone=TZ), id="freight-daily-learning", max_instances=1)
+    if sys.platform == "win32":
+        scheduler.add_job(health_watchdog, CronTrigger(minute="*/15", timezone=TZ), id="freight-health-watchdog", max_instances=1)
 
 
 def _get_quick_status_text() -> str:
-    r = subprocess.run(
-        [PY, str(ROOT / "scripts" / "quick_status.py")],
-        cwd=str(ROOT), env=_base_env(), capture_output=True, text=True, timeout=20,
-    )
+    r = _subproc_run([PY, str(ROOT / "scripts" / "quick_status.py")], 20)
     return (r.stdout or "").strip()
 
 
@@ -293,18 +334,12 @@ def _handle_telegram_text(text: str) -> str:
     m_app = re.search(r"approve\s+rule\s*#?(\d+)", low)
     if m_app:
         idx = m_app.group(1)
-        r = subprocess.run(
-            [PY, str(ROOT / "scripts" / "daily_learning_digest.py"), "--approve", idx],
-            cwd=str(ROOT), env=_base_env(), capture_output=True, text=True, timeout=60,
-        )
+        r = _subproc_run([PY, str(ROOT / "scripts" / "daily_learning_digest.py"), "--approve", idx], 60)
         return f"✅ Na-approve na ang rule #{idx} (live na agad)!\n{(r.stdout or '').strip()[:300]}"
     m_add = re.match(r"^(?:add\s+rule|dagdag\s+rule)[:\s]+(.+)$", (text or "").strip(), re.IGNORECASE)
     if m_add:
         rule_txt = m_add.group(1).strip()
-        subprocess.run(
-            [PY, str(ROOT / "scripts" / "daily_learning_digest.py"), "--add-rule", rule_txt],
-            cwd=str(ROOT), env=_base_env(), capture_output=True, text=True, timeout=60,
-        )
+        _subproc_run([PY, str(ROOT / "scripts" / "daily_learning_digest.py"), "--add-rule", rule_txt], 60)
         return f"✅ Naidagdag na agad sa live AI rules:\n• {rule_txt}"
 
     snapshot = _get_quick_status_text()
@@ -313,11 +348,31 @@ def _handle_telegram_text(text: str) -> str:
     return _ask_qwen_boss_reply(text, snapshot)
 
 
-def _telegram_poll_loop(stop_evt: threading.Event) -> None:
+def _resolve_telegram_creds() -> tuple[str, str]:
+    token = (os.environ.get("TELEGRAM_BOT_TOKEN") or "").strip()
+    allowed_chat = (os.environ.get("TELEGRAM_CHAT_ID") or "").strip()
+    if token:
+        return token, allowed_chat
     cfg = _load_db_settings()
-    token = (os.environ.get("TELEGRAM_BOT_TOKEN") or cfg.get("telegram_bot_token") or "").strip()
-    allowed_chat = (os.environ.get("TELEGRAM_CHAT_ID") or cfg.get("telegram_chat_id") or "").strip()
-    if not token or os.environ.get("CLOUD_TELEGRAM_POLLER", "1") != "1":
+    if cfg.get("telegram_bot_token") and cfg.get("telegram_enabled", "true") == "true":
+        return cfg["telegram_bot_token"], cfg.get("telegram_chat_id", "")
+    try:
+        r = httpx.get(f"{API_BASE}/api/settings", timeout=5.0, trust_env=False)
+        if r.status_code == 200:
+            data = r.json()
+            if data.get("telegram_enabled") and data.get("telegram_bot_token"):
+                return str(data["telegram_bot_token"]).strip(), str(data.get("telegram_chat_id") or "").strip()
+    except Exception:
+        pass
+    return "", ""
+
+
+def _telegram_poll_loop(stop_evt: threading.Event) -> None:
+    if os.environ.get("CLOUD_TELEGRAM_POLLER", "1") != "1":
+        print("[AUTOPILOT-TG] Telegram poller disabled.", flush=True)
+        return
+    token, allowed_chat = _resolve_telegram_creds()
+    if not token:
         print("[AUTOPILOT-TG] Telegram poller disabled or token missing.", flush=True)
         return
     offset = 0
@@ -362,7 +417,10 @@ def main() -> None:
             pass
         time.sleep(1.5)
 
-    scheduler = BackgroundScheduler(timezone=TZ)
+    scheduler = BackgroundScheduler(
+        timezone=TZ,
+        job_defaults={"misfire_grace_time": 120, "coalesce": True},
+    )
     make_jobs(scheduler)
     scheduler.start()
     _write_schedule_snapshot(scheduler)

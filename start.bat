@@ -6,17 +6,40 @@ echo ============================================================
 echo   China-to-PH Freight Forwarder Automation Agent
 echo ============================================================
 
-if not exist "backend\.venv\Scripts\python.exe" (
-    echo [1/3] Creating Python virtual environment...
-    python -m venv backend\.venv
+if not exist "backend\.venv\Scripts\uvicorn.exe" (
+    echo [1/3] Setting up Python virtual environment...
+    if not exist "backend\.venv\Scripts\python.exe" (
+        python -m venv backend\.venv
+    )
     backend\.venv\Scripts\pip.exe install -r backend\requirements.txt
+    if errorlevel 1 (
+        echo [ERROR] Failed to install backend Python requirements.
+        pause
+        exit /b 1
+    )
+)
+
+if exist "C:\Program Files\nodejs\npm.cmd" (
+    set "PATH=C:\Program Files\nodejs;%PATH%"
 )
 
 if not exist "frontend\dist\index.html" (
     echo [2/3] Building React dashboard...
     pushd frontend
     call npm install
+    if errorlevel 1 (
+        popd
+        echo [ERROR] npm install failed. Check Node.js installation.
+        pause
+        exit /b 1
+    )
     call npm run build
+    if errorlevel 1 (
+        popd
+        echo [ERROR] Frontend build failed.
+        pause
+        exit /b 1
+    )
     popd
 )
 

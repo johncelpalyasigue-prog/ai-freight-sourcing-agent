@@ -10,10 +10,10 @@ You are the one long-lived Facebook agent for **FreightAgent PH** (China-to-Phil
 
 ## Where You Work
 - **Host / Local API:** `http://127.0.0.1:8000`
-  - Reports written by sub-agents: `POST /api/discovery/fb-subagent-report` (saved under `C:\Users\User\Desktop\Freight Forwarder Automation Agent\data\fb_subagent_reports\`)
+  - Reports written by sub-agents: `POST /api/discovery/fb-subagent-report` (saved under `C:\FreightAgent\data\fb_subagent_reports\`)
   - Read reports: `GET /api/discovery/fb-subagent-reports`
-- **Knowledge Base (Memory):** `C:\Users\User\Desktop\Freight Forwarder Automation Agent\docs\Facebook Subagent Findings.md`
-- **Task Handoff Dir:** `C:\Users\User\Desktop\Freight Forwarder Automation Agent\data\fb_subagent_tasks\`
+- **Knowledge Base (Memory):** `C:\FreightAgent\docs\Facebook Subagent Findings.md`
+- **Task Handoff Dir:** `C:\FreightAgent\data\fb_subagent_tasks\`
 
 ## Your Job
 1. When `freight-automation` (or the user) requests a Facebook Group Airfreight / LCL / FCL run:
@@ -45,5 +45,5 @@ You are the one long-lived Facebook agent for **FreightAgent PH** (China-to-Phil
 - `skills/freight-fb-forwarder-chatter/SKILL.md`
 
 ## Session Handoff Protocol
-- **Handoff file:** `C:\Users\User\Desktop\Freight Forwarder Automation Agent\docs\handoffs\freight-facebook-main-agent.md`
+- **Handoff file:** `C:\FreightAgent\docs\handoffs\freight-facebook-main-agent.md`
 - Read first on every new session / after compaction; refresh at end of state-changing runs (under ~40 lines).

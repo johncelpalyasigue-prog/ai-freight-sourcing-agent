@@ -24,9 +24,16 @@ import httpx
 from playwright.sync_api import sync_playwright
 
 from alibaba_harvester import detect_alibaba_gate, is_valid_alibaba_forwarder, load_state, save_state
-from alibaba_human import connect_over_cdp_with_recovery, human_click_in_frame, human_read_inbound_dwell
+from alibaba_human import (
+    ALIBABA_COMPOSER_SELECTORS,
+    connect_over_cdp_with_recovery,
+    find_visible_locator,
+    human_click_in_frame,
+    human_read_inbound_dwell,
+    send_alibaba_composer_message,
+)
 from alibaba_lock import alibaba_browser_lock, current_alibaba_lock_owner
-from fb_human import human_click_locator, human_idle, human_type
+from fb_human import human_idle, human_type
 from fb_safety import (
     detect_needs_human_escalation,
     is_ack_or_checking_only,
@@ -252,6 +259,37 @@ def _collect_conversations(page) -> list[dict[str, Any]]:
     )
 
 
+def merge_alibaba_conversations(unread_items: list[dict[str, Any]], all_items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Merges Unread and All inbox lists without letting muted retired_cids threads hide All conversations."""
+    unread_keys = {
+        (it.get("cid") or it.get("full_text") or "").strip()
+        for it in unread_items
+        if (it.get("cid") or it.get("full_text") or "").strip()
+    }
+    merged: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for item in all_items:
+        cid = (item.get("cid") or "").strip()
+        key = cid or (item.get("full_text") or "").strip()
+        if not key or key in seen:
+            continue
+        seen.add(key)
+        copy_item = dict(item)
+        if key in unread_keys and int(copy_item.get("unread") or 0) <= 0:
+            copy_item["unread"] = 1
+        merged.append(copy_item)
+    for item in unread_items:
+        cid = (item.get("cid") or "").strip()
+        if not cid or cid in seen:
+            continue
+        seen.add(cid)
+        copy_item = dict(item)
+        copy_item["unread"] = max(int(copy_item.get("unread") or 0), 1)
+        merged.append(copy_item)
+    merged.sort(key=lambda it: (0 if int(it.get("unread") or 0) > 0 else 1, it.get("idx", 0)))
+    return merged
+
+
 def run_watcher(cdp_url: str, api_base: str, max_replies: int, live: bool) -> dict[str, Any]:
     paused, p_src = is_automation_paused(api_base)
     if paused and live:
@@ -299,11 +337,22 @@ def run_watcher(cdp_url: str, api_base: str, max_replies: int, live: bool) -> di
         page = ctx.pages[0] if ctx.pages else ctx.new_page()
 
         cur_url = (page.url or "").lower()
+        disconnected = False
         if "message.alibaba.com" in cur_url and "messenger" in cur_url:
+            try:
+                body_top = (page.inner_text("body") or "")[:400].lower()
+                disconnected = "network connection has been disconnected" in body_top
+            except Exception:
+                disconnected = False
+        if "message.alibaba.com" in cur_url and "messenger" in cur_url and not disconnected:
             log_live("Already on Alibaba Message Center (live WebSocket — skipping full reload).")
             human_idle(page, 1.2, 2.5)
         else:
-            log_live("Opening Alibaba Message Center (message.alibaba.com) ...")
+            log_live(
+                "Reloading Alibaba Message Center (WebSocket disconnected) ..."
+                if disconnected
+                else "Opening Alibaba Message Center (message.alibaba.com) ..."
+            )
             page.goto("https://message.alibaba.com/", wait_until="domcontentloaded", timeout=45000)
             human_idle(page, 3.0, 5.0)
         if detect_alibaba_gate(page):
@@ -326,27 +375,26 @@ def run_watcher(cdp_url: str, api_base: str, max_replies: int, live: bool) -> di
             except Exception:
                 pass
 
-            # Unread-tab-first check, then fall back to All so nothing is missed
-            conv_items: list[dict[str, Any]] = []
+            # Scan Unread first, then ALWAYS also collect All so retired unread threads never mask All.
+            tab_snapshots: dict[str, list[dict[str, Any]]] = {}
             for tab_label in ("Unread", "All"):
                 try:
-                    tab_loc = page.locator(f'button:has-text("{tab_label}"), div[role="tab"]:has-text("{tab_label}"), span:text-is("{tab_label}")').first
+                    tab_loc = page.locator(
+                        f'button.conv-list-header__chip:has-text("{tab_label}"), '
+                        f'button:has-text("{tab_label}"), div[role="tab"]:has-text("{tab_label}"), span:text-is("{tab_label}")'
+                    ).first
                     if tab_loc.count() > 0 and tab_loc.is_visible():
                         tab_loc.click(force=True, timeout=2500)
                         page.wait_for_timeout(900)
                 except Exception:
                     pass
-                tab_convs = _collect_conversations(page)
-                if tab_convs:
-                    conv_items = tab_convs
-                    if tab_label == "Unread":
-                        log_live(f"Found {len(conv_items)} UNREAD Alibaba conversations first.")
-                        break
-            if not conv_items:
-                conv_items = _collect_conversations(page)
+                tab_snapshots[tab_label] = _collect_conversations(page)
 
-            # Prioritize unread items first when inspecting All
-            conv_items.sort(key=lambda it: (0 if it.get("unread", 0) > 0 else 1, it.get("idx", 0)))
+            unread_items = tab_snapshots.get("Unread") or []
+            all_items = tab_snapshots.get("All") or _collect_conversations(page)
+            if unread_items:
+                log_live(f"Found {len(unread_items)} UNREAD Alibaba conversations first.")
+            conv_items = merge_alibaba_conversations(unread_items, all_items)
             log_live(f"Found {len(conv_items)} Alibaba conversations to inspect.")
 
             for item in conv_items:
@@ -618,19 +666,13 @@ def run_watcher(cdp_url: str, api_base: str, max_replies: int, live: bool) -> di
 
                 # Proportional human reading pause before typing reply
                 human_read_inbound_dwell(page, inbound)
-                box = page.locator('textarea.send-textarea, textarea, div[contenteditable="true"]').last
-                if box.count() == 0:
+                box = find_visible_locator(page, ALIBABA_COMPOSER_SELECTORS)
+                if box is None:
+                    log_live(f"[FAILED REPLY SEND] {cname}: Alibaba reply box not visible.")
                     continue
-                human_click_in_frame(page, box, timeout_ms=3000)
-                human_type(page, reply_msg)
-                page.wait_for_timeout(random.randint(750, 1600))
-                send_btn = page.locator('button.send-tool-button, button:has-text("Send")').last
-                if send_btn.count() > 0 and send_btn.is_visible():
-                    if not human_click_in_frame(page, send_btn, timeout_ms=3000):
-                        page.keyboard.press("Enter")
-                else:
-                    page.keyboard.press("Enter")
-                page.wait_for_timeout(1800)
+                if not send_alibaba_composer_message(page, page, box, reply_msg, human_type, log_fn=log_live):
+                    log_live(f"[FAILED REPLY SEND] {cname}: Send button/delivery not confirmed — skipping sent mark.")
+                    continue
 
                 sent += 1
                 state["reply_counts"][str(fid)] = turns + 1

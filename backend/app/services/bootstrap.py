@@ -36,6 +36,22 @@ async def get_or_create_settings(db: AsyncSession) -> AppSettings:
         db.add(settings)
         await db.commit()
         await db.refresh(settings)
+        return settings
+
+    # Backfill empty DB credentials from .env without overwriting user-configured UI values
+    dirty = False
+    for attr in ("llm_api_key", "llm_base_url", "llm_model", "telegram_bot_token", "telegram_chat_id"):
+        cur = (getattr(settings, attr, None) or "").strip()
+        env_val = (getattr(env_settings, attr, None) or "").strip()
+        if not cur and env_val:
+            setattr(settings, attr, env_val)
+            dirty = True
+    if not settings.telegram_enabled and env_settings.telegram_enabled and (settings.telegram_bot_token or "").strip():
+        settings.telegram_enabled = True
+        dirty = True
+    if dirty:
+        await db.commit()
+        await db.refresh(settings)
     return settings
 
 

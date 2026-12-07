@@ -174,10 +174,7 @@ def recover_wedged_cdp_tabs(
     browser-level CDP Target.createTarget (preserving all cookies/login) and closing
     the unresponsive page target(s).
     """
-    try:
-        import websockets
-    except Exception:
-        return False
+    import threading
 
     base = cdp_url.rstrip("/")
     try:
@@ -189,10 +186,25 @@ def recover_wedged_cdp_tabs(
             return False
         old_page_ids = [t["id"] for t in tabs if t.get("type") == "page" and t.get("id")]
 
-        async def _swap() -> bool:
-            async with websockets.connect(bws_url, open_timeout=5) as ws:
-                await ws.send(json.dumps({"id": 1, "method": "Target.createTarget", "params": {"url": fresh_url}}))
-                res = json.loads(await asyncio.wait_for(ws.recv(), timeout=5))
+        ok = False
+        try:
+            from websockets.sync.client import connect as ws_sync_connect
+        except Exception:
+            ws_sync_connect = None
+
+        if ws_sync_connect is not None:
+            def _recv_id(ws, target_id: int, timeout_s: float = 5.0) -> dict[str, Any]:
+                deadline = time.time() + timeout_s
+                while time.time() < deadline:
+                    raw = ws.recv(timeout=max(0.2, deadline - time.time()))
+                    msg = json.loads(raw)
+                    if msg.get("id") == target_id:
+                        return msg
+                return {}
+
+            with ws_sync_connect(bws_url, open_timeout=5, close_timeout=2) as ws:
+                ws.send(json.dumps({"id": 1, "method": "Target.createTarget", "params": {"url": fresh_url}}))
+                res = _recv_id(ws, 1, 5.0)
                 new_id = (res.get("result") or {}).get("targetId")
                 if not new_id:
                     return False
@@ -200,15 +212,51 @@ def recover_wedged_cdp_tabs(
                 for oid in old_page_ids:
                     if oid == new_id:
                         continue
-                    await ws.send(json.dumps({"id": cmd_id, "method": "Target.closeTarget", "params": {"targetId": oid}}))
+                    ws.send(json.dumps({"id": cmd_id, "method": "Target.closeTarget", "params": {"targetId": oid}}))
                     try:
-                        await asyncio.wait_for(ws.recv(), timeout=4)
+                        _recv_id(ws, cmd_id, 4.0)
                     except Exception:
                         pass
                     cmd_id += 1
-                return True
+                ok = True
+        else:
+            import websockets
 
-        ok = asyncio.run(_swap())
+            async def _swap() -> bool:
+                async with websockets.connect(bws_url, open_timeout=5) as ws:
+                    await ws.send(json.dumps({"id": 1, "method": "Target.createTarget", "params": {"url": fresh_url}}))
+                    res = json.loads(await asyncio.wait_for(ws.recv(), timeout=5))
+                    new_id = (res.get("result") or {}).get("targetId")
+                    if not new_id:
+                        return False
+                    cmd_id = 2
+                    for oid in old_page_ids:
+                        if oid == new_id:
+                            continue
+                        await ws.send(json.dumps({"id": cmd_id, "method": "Target.closeTarget", "params": {"targetId": oid}}))
+                        try:
+                            await asyncio.wait_for(ws.recv(), timeout=4)
+                        except Exception:
+                            pass
+                        cmd_id += 1
+                    return True
+
+            # Run on a dedicated worker thread because Playwright's sync API holds an active event loop on this thread.
+            box: dict[str, Any] = {"ok": False, "err": None}
+
+            def _runner() -> None:
+                try:
+                    box["ok"] = asyncio.run(_swap())
+                except Exception as exc:
+                    box["err"] = exc
+
+            t = threading.Thread(target=_runner, daemon=True)
+            t.start()
+            t.join(timeout=15.0)
+            if box["err"] is not None:
+                raise box["err"]
+            ok = bool(box["ok"])
+
         if ok:
             if log_fn:
                 log_fn(f"Auto-recovered frozen browser tab on {base} (opened fresh {fresh_url}).")
@@ -267,3 +315,266 @@ def get_alibaba_warmup_daily_cap(state: dict[str, Any]) -> int:
     if active_days <= 3:
         return 8
     return 12
+
+
+ALIBABA_CONTACT_BUTTON_SELECTORS = (
+    'button:has-text("Chat now")',
+    'a:has-text("Chat now")',
+    'button:has-text("Contact supplier")',
+    'a:has-text("Contact supplier")',
+)
+ALIBABA_COMPOSER_SELECTORS = (
+    "textarea.send-textarea",
+    "textarea#inquiry-content",
+    "textarea",
+    'div[contenteditable="true"]',
+)
+ALIBABA_SEND_SELECTORS = (
+    "button.send-tool-button",
+    'input[type="submit"][value*="Send" i]',
+    'input[type="submit"]',
+    'button[type="submit"]',
+    'button:has-text("Send")',
+)
+
+
+def find_visible_locator(ctx_or_page: Any, selectors: tuple[str, ...] | list[str], max_candidates: int = 8) -> Any:
+    """Returns the first visible Playwright locator matching any selector in priority order."""
+    for sel in selectors:
+        try:
+            loc = ctx_or_page.locator(sel)
+            count = min(int(loc.count()), max_candidates)
+        except Exception:
+            continue
+        for idx in range(count):
+            cand = loc.nth(idx)
+            try:
+                if cand.is_visible():
+                    return cand
+            except Exception:
+                continue
+    return None
+
+
+def _find_alibaba_composer(target_page: Any, wait_seconds: float = 12.0) -> tuple[Any, Any]:
+    """Locates the active OneTalk/Message Center iframe composer or Inquiry form textarea."""
+    deadline = time.time() + wait_seconds
+    while time.time() < deadline:
+        for fr in getattr(target_page, "frames", ()) or ():
+            furl = (getattr(fr, "url", None) or "").lower()
+            if "store-proxy" in furl:
+                continue
+            if any(k in furl for k in ("onetalk.alibaba.com", "message.alibaba.com")):
+                box = find_visible_locator(fr, ALIBABA_COMPOSER_SELECTORS)
+                if box is not None:
+                    return fr, box
+        box_main = find_visible_locator(target_page, ALIBABA_COMPOSER_SELECTORS)
+        if box_main is not None:
+            return target_page, box_main
+        target_page.wait_for_timeout(450)
+    return None, None
+
+
+def open_alibaba_supplier_composer(
+    ctx: Any,
+    page: Any,
+    detect_gate_fn: Callable[[Any], bool],
+    *,
+    wait_seconds: float = 12.0,
+) -> tuple[Any, Any, Any, str]:
+    """
+    Opens a supplier's chat/inquiry composer, preferring real-time 'Chat now' (OneTalk)
+    over DOM-earlier 'Contact supplier' inquiry links.
+    Returns (target_page, composer_ctx, box, status) where status is one of:
+    'ready', 'no_button', 'gate_hit', 'no_composer'.
+    """
+    chat_btn = find_visible_locator(page, ALIBABA_CONTACT_BUTTON_SELECTORS)
+    if chat_btn is None:
+        return page, None, None, "no_button"
+
+    prev_tab_count = len(ctx.pages)
+    if not human_click_locator(page, chat_btn, timeout_ms=4000):
+        try:
+            chat_btn.click(timeout=4000)
+        except Exception:
+            return page, None, None, "no_composer"
+    human_idle(page, 2.5, 4.5)
+
+    target_page = ctx.pages[-1] if len(ctx.pages) > prev_tab_count else page
+    if target_page is not page:
+        try:
+            target_page.wait_for_load_state("domcontentloaded", timeout=15000)
+        except Exception:
+            pass
+    if detect_gate_fn(target_page):
+        return target_page, None, None, "gate_hit"
+
+    composer_ctx, box = _find_alibaba_composer(target_page, wait_seconds=wait_seconds)
+    if box is None or composer_ctx is None:
+        return target_page, None, None, "no_composer"
+    return target_page, composer_ctx, box, "ready"
+
+
+def _read_composer_text(box: Any) -> str:
+    try:
+        val = box.evaluate("el => el.isContentEditable ? (el.innerText || '') : (el.value || '')")
+        return str(val or "").strip()
+    except Exception:
+        return ""
+
+
+def _count_right_bubbles(composer_ctx: Any) -> int:
+    try:
+        return int(composer_ctx.locator(".message-item-wrapper.item-right").count())
+    except Exception:
+        return 0
+
+
+def _is_alibaba_send_confirmed(
+    target_page: Any,
+    composer_ctx: Any,
+    box: Any,
+    msg_text: str,
+    *,
+    is_inquiry_form: bool,
+    before_url: str,
+    before_right_count: int,
+) -> bool:
+    """Confirms the typed outbound message actually left the composer or rendered as sent."""
+    try:
+        if target_page.is_closed():
+            return False
+    except Exception:
+        pass
+
+    if is_inquiry_form:
+        try:
+            cur_url = (target_page.url or "").lower()
+            if cur_url and cur_url != before_url.lower() and "msgsend/contact.htm" not in cur_url:
+                return True
+        except Exception:
+            pass
+        try:
+            body_low = (composer_ctx.locator("body").inner_text(timeout=1500) or "").lower()
+            if any(
+                cue in body_low
+                for cue in ("sent successfully", "inquiry has been sent", "message has been sent", "successfully sent")
+            ):
+                return True
+        except Exception:
+            pass
+        try:
+            if box.count() == 0 or not box.is_visible():
+                cur_url = (target_page.url or "").lower()
+                return "msgsend/contact.htm" not in cur_url
+        except Exception:
+            return False
+        return _read_composer_text(box) == ""
+
+    after_right = _count_right_bubbles(composer_ctx)
+    if after_right > before_right_count:
+        return True
+    snippet = " ".join((msg_text or "").split())[:28].lower()
+    if snippet:
+        try:
+            rights = composer_ctx.locator(".message-item-wrapper.item-right")
+            cnt = int(rights.count())
+            if cnt > 0:
+                last_txt = " ".join((rights.nth(cnt - 1).inner_text(timeout=1200) or "").split()).lower()
+                if snippet in last_txt:
+                    return True
+        except Exception:
+            pass
+    return _read_composer_text(box) == ""
+
+
+def send_alibaba_composer_message(
+    target_page: Any,
+    composer_ctx: Any,
+    box: Any,
+    msg_text: str,
+    human_type_fn: Callable[[Any, str], None],
+    log_fn: Callable[[str], None] | None = None,
+) -> bool:
+    """
+    Focuses *box*, types *msg_text*, clicks Send (supporting both OneTalk <button> and
+    Contact Supplier <input type="submit">), and verifies delivery before returning True.
+    """
+    ctx_url = (getattr(composer_ctx, "url", None) or getattr(target_page, "url", None) or "").lower()
+    try:
+        box_id = (box.get_attribute("id") or "").lower()
+    except Exception:
+        box_id = ""
+    is_inquiry_form = ("msgsend/contact" in ctx_url) or (box_id == "inquiry-content")
+    before_url = str(getattr(target_page, "url", "") or "")
+    before_right = _count_right_bubbles(composer_ctx)
+
+    if not human_click_in_frame(target_page, box, timeout_ms=4000):
+        try:
+            box.click(timeout=3000)
+        except Exception:
+            return False
+
+    human_type_fn(target_page, msg_text)
+    if not _read_composer_text(box):
+        # Fallback focus + type when mouse click didn't activate the iframe field.
+        try:
+            box.click(force=True, timeout=3000)
+            human_type_fn(target_page, msg_text)
+        except Exception:
+            return False
+    if not _read_composer_text(box):
+        if log_fn:
+            log_fn("  [SEND_ABORT] Text did not enter Alibaba composer field.")
+        return False
+
+    target_page.wait_for_timeout(random.randint(750, 1550))
+    send_btn = find_visible_locator(composer_ctx, ALIBABA_SEND_SELECTORS)
+    if send_btn is not None:
+        if not human_click_in_frame(target_page, send_btn, timeout_ms=4000):
+            try:
+                send_btn.click(timeout=3000)
+            except Exception:
+                pass
+    elif not is_inquiry_form:
+        target_page.keyboard.press("Enter")
+    else:
+        if log_fn:
+            log_fn("  [SEND_ABORT] No visible submit button found on Contact Supplier form.")
+        return False
+
+    target_page.wait_for_timeout(1800)
+    if _is_alibaba_send_confirmed(
+        target_page,
+        composer_ctx,
+        box,
+        msg_text,
+        is_inquiry_form=is_inquiry_form,
+        before_url=before_url,
+        before_right_count=before_right,
+    ):
+        return True
+
+    # Single verified retry using direct DOM click (or Enter on OneTalk chat).
+    send_btn_retry = find_visible_locator(composer_ctx, ALIBABA_SEND_SELECTORS)
+    if send_btn_retry is not None:
+        try:
+            send_btn_retry.click(force=True, timeout=3000)
+        except Exception:
+            pass
+    elif not is_inquiry_form:
+        target_page.keyboard.press("Enter")
+    target_page.wait_for_timeout(1800)
+
+    confirmed = _is_alibaba_send_confirmed(
+        target_page,
+        composer_ctx,
+        box,
+        msg_text,
+        is_inquiry_form=is_inquiry_form,
+        before_url=before_url,
+        before_right_count=before_right,
+    )
+    if not confirmed and log_fn:
+        log_fn("  [SEND_NOT_CONFIRMED] Alibaba message still unsubmitted after Send click — skipping sent mark.")
+    return confirmed
