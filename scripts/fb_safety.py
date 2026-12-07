@@ -43,7 +43,17 @@ _GENERIC_NAME_STOP = {
 }
 
 _ESCALATION_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
-    ("bot_or_ai_question", re.compile(r"\b(?:are you (?:a )?bot|are you ai|automated bot|stop spamming|spam bot)\b", re.I)),
+    (
+        "bot_or_ai_question",
+        re.compile(
+            r"\b(?:"
+            r"are you (?:a |an )?(?:ro)?bot|are you (?:an? )?(?:ai|chatbot|machine|real person|real human)|"
+            r"(?:you are|you'?re|is this|talking to) (?:a |an )?(?:ro)?bot|"
+            r"automated (?:ro)?bot|stop spamming|spam bot"
+            r")\b",
+            re.I,
+        ),
+    ),
     ("stop_or_optout", re.compile(r"\b(?:stop messaging|stop texting|do not message|don't message|unsubscribe|leave me alone)\b", re.I)),
     ("scam_or_angry", re.compile(r"\b(?:scam|scammer|report you|blocking you|wtf)\b", re.I)),
     ("call_or_external_meeting", re.compile(r"\b(?:call me|phone call|zoom call|google meet|video call|let's call)\b", re.I)),
@@ -101,6 +111,15 @@ def _distinctive_tokens(name: str) -> list[str]:
     return spec if spec else toks
 
 
+def _is_placeholder_header(header: str) -> bool:
+    """True when Messenger has not hydrated the real Page name yet (shows generic 'Facebook user')."""
+    parts = [p.strip().lower() for p in (header or "").split("|") if p.strip()]
+    if not parts:
+        return True
+    generic = {"facebook user", "facebook users", "messenger", "loading", "loading…", "unknown", "profile"}
+    return all(p in generic or p.startswith("loading") for p in parts)
+
+
 def verify_messenger_recipient(page, expected_company: str, expected_tid: str = "") -> tuple[bool, str]:
     """
     HARD PRE-SEND GATE: verifies the browser is on a real /messages/t/ URL AND that
@@ -110,40 +129,65 @@ def verify_messenger_recipient(page, expected_company: str, expected_tid: str = 
     if "/messages/t/" not in cur_url.lower():
         return False, f"wrong_url:{cur_url[:60]}"
 
-    try:
-        info: dict[str, Any] = page.evaluate("""() => {
-          const mains = Array.from(document.querySelectorAll('div[role="main"]'));
-          const main = mains.find(m => {
-            const r = m.getBoundingClientRect();
-            return r.width > 250 && r.height > 200;
-          }) || mains[mains.length - 1];
-          if (!main) return { header: '', snippet: '' };
-          const snippet = (main.innerText || '').slice(0, 500).toLowerCase();
-          // Top header title in VISIBLE Messenger full-page pane
-          const candidates = [];
-          for (const el of main.querySelectorAll('h1, h2, h3, a[role="link"] span, span[dir="auto"]')) {
-            const r = el.getBoundingClientRect();
-            if (r.top >= 40 && r.top <= 165 && r.width > 20 && r.height > 10) {
-              const t = (el.innerText || '').trim();
-              if (t && t.length >= 2 && t.length <= 120) candidates.push(t);
-            }
-          }
-          return { header: candidates.slice(0, 4).join(' | '), snippet };
-        }""") or {}
-    except Exception as exc:
-        return False, f"header_read_error:{exc}"
+    def _read() -> dict[str, Any]:
+        try:
+            return page.evaluate("""() => {
+              const mains = Array.from(document.querySelectorAll('div[role="main"]'));
+              const main = mains.find(m => {
+                const r = m.getBoundingClientRect();
+                return r.width > 250 && r.height > 200;
+              }) || mains[mains.length - 1];
+              if (!main) return { header: '', snippet: '' };
+              const snippet = (main.innerText || '').slice(0, 500).toLowerCase();
+              // Top header title in VISIBLE Messenger full-page pane
+              const candidates = [];
+              for (const el of main.querySelectorAll('h1, h2, h3, a[role="link"] span, span[dir="auto"]')) {
+                const r = el.getBoundingClientRect();
+                if (r.top >= 40 && r.top <= 165 && r.width > 20 && r.height > 10) {
+                  const t = (el.innerText || '').trim();
+                  if (t && t.length >= 2 && t.length <= 120) candidates.push(t);
+                }
+              }
+              return { header: candidates.slice(0, 4).join(' | '), snippet };
+            }""") or {}
+        except Exception as exc:
+            return {"error": str(exc)}
+
+    info = _read()
+    if "error" in info:
+        return False, f"header_read_error:{info['error']}"
 
     snippet = info.get("snippet") or ""
     if "create story" in snippet or "what's on your mind" in snippet:
         return False, "home_feed_dom_detected"
 
     header = (info.get("header") or "").strip()
+
+    # Messenger hydrates the thread header lazily: a freshly opened Page thread shows the
+    # generic "Facebook user" placeholder for ~3-5s before the real Page name lands.
+    # Poll UNTIL a real name appears — the strict name match below is never relaxed.
+    waits = 0
+    while header and _is_placeholder_header(header) and waits < 4:
+        page.wait_for_timeout(2000)
+        waits += 1
+        info = _read()
+        if "error" in info:
+            return False, f"header_read_error:{info['error']}"
+        snippet = info.get("snippet") or ""
+        if "create story" in snippet or "what's on your mind" in snippet:
+            return False, "home_feed_dom_detected"
+        header = (info.get("header") or "").strip()
+
     header_low = header.lower()
     if not header_low:
         # Allow ONLY if the exact numeric thread ID is actively in the URL
         if expected_tid and f"/messages/t/{expected_tid}" in cur_url:
             return True, "verified_by_exact_url_tid"
         return False, "empty_chat_header"
+    if _is_placeholder_header(header):
+        # Still a placeholder after polling: refuse to send blind (never trust the URL alone
+        # when Messenger could not resolve the recipient name).
+        return False, f"header_not_hydrated({header[:40]})"
 
     tokens = _distinctive_tokens(expected_company)
     if any(tok in header_low for tok in tokens):
@@ -174,6 +218,21 @@ def detect_needs_human_escalation(inbound_text: str) -> str | None:
 
 _ARGUMENTATIVE_RE = re.compile(
     r"\b(?:we insist|insist on cod|do not accept prepayment|don't accept prepayment|refuse prepayment|i am chinese|chinese buyer)\b|我是中国|中国买家|坚持货到|不接受预付",
+    re.IGNORECASE,
+)
+
+
+# BOSS RULE (2026-12-07): the agent's ONLY job is to pull rates — it must never volunteer
+# our cargo specs (per-carton/per-piece weight, dimensions, unit value, photos, packing list).
+# Echoing THEIR numbers back ("your 1 CBM minimum", "USD 136.9/CBM") stays allowed.
+_SELF_CARGO_SPECS_RE = re.compile(
+    r"(?:"
+    r"\b(?:our|we|approx(?:imately)?|roughly|around|about|each|per|total)\s+(?:have|use|run|are|is|ship)?\s*\d+(?:[.,]\d+)?(?:\s*[-–]\s*\d+(?:[.,]\d+)?)?\s*(?:kgs?|kilograms?|grams?|cms?|centimeters?|inches|inch|cbm|m3)\b"
+    r"|\b\d+(?:[.,]\d+)?\s*(?:kgs?|kilograms?|cms?|centimeters?|inches|inch)\b"
+    r"|\b(?:send|share|provide|attach)\b[^.?]{0,45}\b(?:photos?|pictures?|pics?|weight specs?|packing list|carton details?|product link)\b"
+    r"|\b(?:cartons?|boxes?|pieces?|items?|units?)\b[^.?]{0,25}\b(?:weigh|measure)\b"
+    r"|\b(?:weighs?|measures?)\s+(?:about|around|approx\.?|approximately)?\s*\d"
+    r")",
     re.IGNORECASE,
 )
 
@@ -215,6 +274,10 @@ def validate_outbound_reply(reply_text: str, company_name: str, latest_inbound: 
     )
     if not inb_has_tagalog and _TAGALOG_OUTBOUND_RE.search(txt):
         return False, "unexpected_tagalog_without_forwarder_tagalog"
+
+    # HARD LOCK: never disclose our own cargo specs — the agent only pulls rates.
+    if _SELF_CARGO_SPECS_RE.search(txt):
+        return False, "forbidden_cargo_spec_disclosure"
 
     return True, "ok"
 

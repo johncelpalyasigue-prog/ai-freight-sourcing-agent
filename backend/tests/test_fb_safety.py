@@ -90,6 +90,9 @@ def test_validate_outbound_blocks_hc_inspection_and_home_feed_artifacts():
 
 def test_needs_human_escalation_and_junk_names():
     assert detect_needs_human_escalation("Are you a bot?") == "bot_or_ai_question"
+    assert detect_needs_human_escalation("Are you a robot?") == "bot_or_ai_question"
+    assert detect_needs_human_escalation("You are a robot") == "bot_or_ai_question"
+    assert detect_needs_human_escalation("Are you a real person?") == "bot_or_ai_question"
     assert detect_needs_human_escalation("Please stop messaging us") == "stop_or_optout"
     assert detect_needs_human_escalation("Please send your DTI permit and sign a contract") == "legal_or_docs_request"
     assert detect_needs_human_escalation("Create story Cyrus Vince") == "leaked_feed_chrome"
@@ -100,3 +103,38 @@ def test_needs_human_escalation_and_junk_names():
     assert is_junk_company_name("Shipping from China to Philippines (2026 Guide): Cost, Time & Air/Sea Freight")
     assert not is_junk_company_name("BH Logistic Philippines")
     assert not is_junk_company_name("YDL International Freight Forwarding Co., Ltd.")
+
+
+def test_alibaba_colleague_handoff_retires_explicit_text_even_without_sibling():
+    from alibaba_watcher import should_retire_handoff_thread
+
+    # Explicit rep handoff text ALWAYS retires that rep's thread, even if no sibling is tracked
+    retire, reason = should_retire_handoff_thread("Please ask yuki.", "", has_live_sibling=False)
+    assert retire is True
+    assert reason == "explicit_text_handoff"
+
+    retire2, reason2 = should_retire_handoff_thread(
+        "Please ask Yuki about everything\nAre you a robot?",
+        "Luna has arranged for Yuki to assist you",
+        has_live_sibling=False,
+    )
+    assert retire2 is True
+    assert reason2 == "explicit_text_handoff"
+
+    # Banner-only on the new colleague's single live thread stays OPEN so Yuki can reply
+    retire3, reason3 = should_retire_handoff_thread(
+        "Hi, I am Yuki. Our LCL DDP rate is USD 120/CBM.",
+        "Luna has arranged for Yuki to assist you",
+        has_live_sibling=False,
+    )
+    assert retire3 is False
+    assert reason3 == "banner_only_last_live_thread"
+
+    # Banner-only when another live sibling exists retires the old thread
+    retire4, reason4 = should_retire_handoff_thread(
+        "Okay noted",
+        "Luna has arranged for Yuki to assist you",
+        has_live_sibling=True,
+    )
+    assert retire4 is True
+    assert reason4 == "banner_handoff_with_sibling"

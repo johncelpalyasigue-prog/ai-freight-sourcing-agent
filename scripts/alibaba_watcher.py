@@ -118,6 +118,31 @@ def is_colleague_handoff(inbound_text: str, system_banner_text: str = "") -> boo
     return bool(_COLLEAGUE_HANDOFF_RE.search(txt))
 
 
+def should_retire_handoff_thread(
+    inbound_text: str,
+    system_banner_text: str = "",
+    has_live_sibling: bool = False,
+) -> tuple[bool, str]:
+    """
+    Decides whether a colleague-handoff thread should be retired (muted):
+    - If the rep's OWN latest message text explicitly tells us to ask a colleague
+      (e.g. 'Please ask Yuki about everything' / 'Please ask yuki.'), ALWAYS retire
+      this thread immediately — even if no live sibling is tracked yet!
+    - If ONLY Alibaba's system transfer banner matched ('has arranged for X to assist you'),
+      only retire when another live sibling thread exists for the same forwarder
+      (the banner is re-rendered inside the new colleague's thread too).
+    """
+    text_handoff = is_colleague_handoff(inbound_text, "")
+    if text_handoff:
+        return True, "explicit_text_handoff"
+    banner_handoff = bool(system_banner_text and is_colleague_handoff("", system_banner_text))
+    if banner_handoff:
+        if has_live_sibling:
+            return True, "banner_handoff_with_sibling"
+        return False, "banner_only_last_live_thread"
+    return False, ""
+
+
 def pick_inbound_company_name(lines: list[str], data_name: str = "") -> str:
     """Extracts the most likely supplier company name from an Alibaba inbox sidebar item."""
     company_cues = ("co., ltd", "co.,ltd", "limited", "logistics", "freight", "cargo", "shipping", "supply chain", "forward", "express")
@@ -554,13 +579,28 @@ def run_watcher(cdp_url: str, api_base: str, max_replies: int, live: bool) -> di
 
                 # Retire rep thread immediately if Alibaba transferred us to a colleague (e.g. Luna -> Yuki)
                 sys_banner = " | ".join(extracted.get("system_notices") or [])
-                if is_colleague_handoff(inbound, sys_banner) and not att:
-                    if cid and cid not in retired_cids:
-                        retired_cids.add(cid)
-                        state["retired_cids"] = sorted(retired_cids)[-500:]
-                        save_state(state)
-                    log_live(f"  [RETIRED_HANDOFF_CID] {cname} (cid={cid or 'n/a'}): transferred to colleague — muting old rep thread.")
-                    continue
+                if not att:
+                    fid_now = (matched or {}).get("id")
+                    live_siblings = [
+                        c for c, f in (state.get("cid_to_fwd") or {}).items()
+                        if f == fid_now and c != cid and c not in retired_cids
+                    ]
+                    retire_now, handoff_reason = should_retire_handoff_thread(
+                        inbound, sys_banner, has_live_sibling=bool(live_siblings)
+                    )
+                    if retire_now:
+                        if cid and cid not in retired_cids:
+                            retired_cids.add(cid)
+                            state["retired_cids"] = sorted(retired_cids)[-500:]
+                            save_state(state)
+                        log_live(
+                            f"  [RETIRED_HANDOFF_CID] {cname} (cid={cid or 'n/a'}): {handoff_reason} — muting old rep thread."
+                        )
+                        continue
+                    if handoff_reason == "banner_only_last_live_thread":
+                        log_live(
+                            f"  [HANDOFF_KEEP_LIVE] {cname} (cid={cid or 'n/a'}): banner only on last live thread — keeping open."
+                        )
 
                 att_tag = att[3][:10] if att else "nomedia"
                 sig = f"ali:{len(inbound)}:{inbound[-120:]}:{att_tag}"
@@ -641,7 +681,7 @@ def run_watcher(cdp_url: str, api_base: str, max_replies: int, live: bool) -> di
                         "for unbranded lighting fixtures (general cargo) to Baesa, Quezon City, Metro Manila 1106. "
                         "Could a logistics specialist share your standard Air/kg and LCL/CBM DDP rates?"
                     )
-                elif new_state in ("PARTIAL_QUOTE_FOLLOWUP", "REQUESTING_WAREHOUSE_DETAILS") and turns < 10:
+                elif new_state in ("PARTIAL_QUOTE_FOLLOWUP", "REQUESTING_WAREHOUSE_DETAILS") and turns < 16:
                     dr = client.post(f"/api/forwarders/{fid}/assisted-draft?channel=alibaba")
                     if dr.status_code == 200:
                         reply_msg = (dr.json().get("message_text") or "").strip()
