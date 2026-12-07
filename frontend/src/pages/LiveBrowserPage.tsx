@@ -7,7 +7,6 @@ import {
   Clock,
   Globe,
   MessageSquare,
-  MonitorPlay,
   Pause,
   Play,
   RefreshCw,
@@ -18,6 +17,7 @@ import {
   WifiOff,
 } from "lucide-react";
 import { api } from "../api/client";
+import { WaybillStrip } from "../components/WaybillStrip";
 
 export const LiveBrowserPage: React.FC = () => {
   const qc = useQueryClient();
@@ -75,7 +75,7 @@ export const LiveBrowserPage: React.FC = () => {
 
   const formatCountdown = (mins?: number | null) => {
     if (mins == null) return "—";
-    if (mins <= 1) return "now / <1m";
+    if (mins <= 1) return "<1m";
     if (mins < 60) return `in ${mins}m`;
     const h = Math.floor(mins / 60);
     const m = mins % 60;
@@ -93,8 +93,8 @@ export const LiveBrowserPage: React.FC = () => {
     onSuccess: () => {
       setRunNotice(
         browserMode === "alibaba"
-          ? "1/3 Alibaba Supplier Harvester (:9223) started! Verified forwarders will stream into Comparison Matrix."
-          : "1/3 Real-time FB Group Harvester started! Leads will stream into Comparison Matrix."
+          ? "1/3 Alibaba Supplier Harvester (:9223) started. Verified leads will stream into Comparison Matrix."
+          : "1/3 FB Group Harvester (:9222) started. Leads will stream into Comparison Matrix."
       );
       qc.invalidateQueries({ queryKey: [browserMode === "alibaba" ? "alibaba-live" : "fb-subagent-live"] });
       setTimeout(() => setRunNotice(null), 6000);
@@ -111,7 +111,7 @@ export const LiveBrowserPage: React.FC = () => {
       setRunNotice(
         `2/3 ${browserMode === "alibaba" ? "Alibaba" : "FB"} Auto-Chatter started (${
           r.live ? "LIVE SEND — max 3 DMs" : "DRY-RUN preview"
-        }). Watch the live stream below!`
+        }).`
       );
       qc.invalidateQueries({ queryKey: [browserMode === "alibaba" ? "alibaba-live" : "fb-subagent-live"] });
       setTimeout(() => setRunNotice(null), 6000);
@@ -154,219 +154,219 @@ export const LiveBrowserPage: React.FC = () => {
   };
 
   return (
-    <div className="space-y-5">
+    <div className="space-y-5 manifest-reveal">
       {/* Header */}
-      <div className="flex flex-wrap items-center justify-between gap-3">
+      <div className="flex flex-wrap items-end justify-between gap-3 border-b border-rule pb-4">
         <div>
-          <div className="flex items-center gap-2">
-            <MonitorPlay className="h-6 w-6 text-indigo-600" />
-            <h1 className="text-2xl font-bold tracking-tight text-slate-900">Live Browser View</h1>
-          </div>
-          <p className="mt-0.5 text-sm text-slate-500">
-            Real-time Chrome CDP screencast stream (smooth MJPEG, read-only) — watch Hermes navigate Facebook Groups live
+          <div className="manifest-kicker">03 · DUAL CHROME CDP TELEMETRY</div>
+          <h1 className="manifest-title mt-1">Live Browser Deck</h1>
+          <p className="mt-1 max-w-[65ch] text-xs leading-relaxed text-ink-muted">
+            Read-only MJPEG Chrome CDP screencast with manual harvester, chatter, and reply watcher triggers.
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <div className="inline-flex rounded-lg border border-slate-300 bg-slate-100 p-0.5 text-xs font-semibold">
+          <div className="inline-flex rounded-sm border border-rule bg-recessed p-0.5 font-mono text-[11px] font-semibold">
             <button
               onClick={() => switchBrowserMode("facebook")}
-              className={`rounded-md px-2.5 py-1 transition ${
-                browserMode === "facebook"
-                  ? "bg-blue-600 text-white shadow-sm"
-                  : "text-slate-600 hover:text-slate-900"
+              className={`min-h-[32px] rounded-sm px-3 py-1 transition ${
+                browserMode === "facebook" ? "bg-hull text-white" : "text-ink-muted hover:text-hull"
               }`}
             >
-              Facebook (:9222)
+              FB :9222
             </button>
             <button
               onClick={() => switchBrowserMode("alibaba")}
-              className={`rounded-md px-2.5 py-1 transition ${
-                browserMode === "alibaba"
-                  ? "bg-orange-600 text-white shadow-sm"
-                  : "text-slate-600 hover:text-slate-900"
+              className={`min-h-[32px] rounded-sm px-3 py-1 transition ${
+                browserMode === "alibaba" ? "bg-harbor text-white" : "text-ink-muted hover:text-hull"
               }`}
             >
-              Alibaba (:9223)
+              ALIBABA :9223
             </button>
           </div>
+
           {status?.connected ? (
-            <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-300 bg-emerald-50 px-3 py-1 text-xs font-semibold text-emerald-800">
-              <Wifi className="h-3.5 w-3.5" /> Chrome CDP Connected (:{cdpPort})
+            <span className="inline-flex items-center gap-1.5 rounded-sm border border-[#B7DFC9] bg-[#ECF7F1] px-2.5 py-1.5 font-mono text-[11px] font-semibold text-[#157347]">
+              <Wifi className="h-3.5 w-3.5" strokeWidth={1.75} /> CDP CONNECTED :{cdpPort}
             </span>
           ) : (
-            <span className="inline-flex items-center gap-1.5 rounded-full border border-rose-300 bg-rose-50 px-3 py-1 text-xs font-semibold text-rose-700">
-              <WifiOff className="h-3.5 w-3.5" /> Chrome CDP Offline (:{cdpPort})
+            <span className="inline-flex items-center gap-1.5 rounded-sm border border-[#F5B8B4] bg-[#FEF2F2] px-2.5 py-1.5 font-mono text-[11px] font-semibold text-[#B42318]">
+              <WifiOff className="h-3.5 w-3.5" strokeWidth={1.75} /> CDP OFFLINE :{cdpPort}
             </span>
           )}
         </div>
       </div>
 
-      {/* Controls Bar */}
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white p-3.5">
-        <div className="flex flex-wrap items-center gap-2.5">
-          <button
-            onClick={() => launchHarvester.mutate()}
-            disabled={!status?.connected || launchHarvester.isPending}
-            className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
-          >
-            <Rocket className="h-3.5 w-3.5" />
-            {browserMode === "alibaba" ? "1. Harvest Alibaba" : "1. Harvest FB Groups"}
-          </button>
+      {/* Controls Strip */}
+      <section className="manifest-panel overflow-hidden">
+        <WaybillStrip
+          index="WB-03"
+          origin={browserMode === "alibaba" ? "ALIBABA :9223" : "FACEBOOK :9222"}
+          destination="CDP STREAM"
+          modeTag={fbLiveSend ? "LIVE SEND ON" : "DRY-RUN"}
+          rightMeta={<span>QUALITY {quality}%</span>}
+        />
 
-          <button
-            onClick={() => launchChatter.mutate()}
-            disabled={!status?.connected || launchChatter.isPending}
-            className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-blue-700 disabled:opacity-50"
-          >
-            <Send className="h-3.5 w-3.5" />
-            {browserMode === "alibaba" ? "2. Auto-Chat Alibaba (max 3)" : "2. Auto-Chat Leads (max 3)"}
-          </button>
+        <div className="flex flex-wrap items-center justify-between gap-3 p-3.5">
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              onClick={() => launchHarvester.mutate()}
+              disabled={!status?.connected || launchHarvester.isPending}
+              className="manifest-btn-primary"
+            >
+              <Rocket className="h-3.5 w-3.5" strokeWidth={1.75} />
+              {browserMode === "alibaba" ? "1. Harvest Alibaba" : "1. Harvest FB"}
+            </button>
 
-          <button
-            onClick={() => launchWatcher.mutate()}
-            disabled={!status?.connected || launchWatcher.isPending}
-            className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-50"
-          >
-            <MessageSquare className="h-3.5 w-3.5" />
-            {browserMode === "alibaba" ? "3. Watch Alibaba Replies" : "3. Watch Replies & Step 4"}
-          </button>
+            <button
+              onClick={() => launchChatter.mutate()}
+              disabled={!status?.connected || launchChatter.isPending}
+              className="manifest-btn-dark"
+            >
+              <Send className="h-3.5 w-3.5" strokeWidth={1.75} />
+              {browserMode === "alibaba" ? "2. Auto-Chat Alibaba" : "2. Auto-Chat FB"}
+            </button>
 
-          <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-slate-300 bg-slate-50 px-2.5 py-1.5 text-xs font-semibold text-slate-700">
-            <input
-              type="checkbox"
-              checked={fbLiveSend}
-              onChange={(e) => setFbLiveSend(e.target.checked)}
-              className="rounded border-slate-300 text-rose-600"
-            />
-            <span className={fbLiveSend ? "text-rose-700" : "text-slate-600"}>
-              {fbLiveSend ? "LIVE SEND ON" : "Dry-Run"}
-            </span>
-          </label>
+            <button
+              onClick={() => launchWatcher.mutate()}
+              disabled={!status?.connected || launchWatcher.isPending}
+              className="manifest-btn-secondary"
+            >
+              <MessageSquare className="h-3.5 w-3.5" strokeWidth={1.75} />
+              {browserMode === "alibaba" ? "3. Watch Alibaba" : "3. Watch Replies"}
+            </button>
 
-          <button
-            onClick={() => {
-              setStreaming((s) => !s);
-              setImgError(false);
-              setStreamKey(Date.now());
-            }}
-            className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-semibold transition ${
-              streaming
-                ? "bg-amber-100 text-amber-900 hover:bg-amber-200"
-                : "bg-indigo-600 text-white hover:bg-indigo-700"
-            }`}
-          >
-            {streaming ? (
-              <>
-                <Pause className="h-3.5 w-3.5" /> Pause Stream
-              </>
-            ) : (
-              <>
-                <Play className="h-3.5 w-3.5" /> Resume Live Stream
-              </>
-            )}
-          </button>
+            <label className="inline-flex min-h-[36px] cursor-pointer items-center gap-1.5 rounded-md border border-rule bg-paper px-3 text-xs font-semibold">
+              <input
+                type="checkbox"
+                checked={fbLiveSend}
+                onChange={(e) => setFbLiveSend(e.target.checked)}
+                className="h-3.5 w-3.5 rounded-sm border-rule accent-[#B42318]"
+              />
+              <span className={fbLiveSend ? "font-mono text-[#B42318]" : "font-mono text-ink-muted"}>
+                {fbLiveSend ? "LIVE SEND ON" : "DRY-RUN"}
+              </span>
+            </label>
 
-          <button
-            onClick={reconnect}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
-          >
-            <Camera className="h-3.5 w-3.5" /> Reconnect / Refresh
-          </button>
-
-          <select
-            value={quality}
-            onChange={(e) => {
-              setQuality(Number(e.target.value));
-              setStreamKey(Date.now());
-            }}
-            className="rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs font-medium text-slate-700"
-          >
-            <option value={50}>Quality: Fast (50%)</option>
-            <option value={65}>Quality: Smooth (65%)</option>
-            <option value={80}>Quality: Sharp (80%)</option>
-          </select>
-
-          <div className="flex items-center gap-1.5 text-xs">
-            <span className="font-semibold text-slate-500">CDP Port:</span>
-            <input
-              type="number"
-              value={cdpPort}
-              onChange={(e) => {
-                setCdpPort(Number(e.target.value) || 9222);
+            <button
+              onClick={() => {
+                setStreaming((s) => !s);
+                setImgError(false);
                 setStreamKey(Date.now());
               }}
-              className="w-20 rounded-lg border border-slate-300 px-2 py-1 font-mono text-xs"
-            />
-          </div>
-        </div>
+              className="manifest-btn-secondary"
+            >
+              {streaming ? (
+                <>
+                  <Pause className="h-3.5 w-3.5" strokeWidth={1.75} /> Pause Stream
+                </>
+              ) : (
+                <>
+                  <Play className="h-3.5 w-3.5" strokeWidth={1.75} /> Resume Stream
+                </>
+              )}
+            </button>
 
-        {status?.tabs && status.tabs.length > 0 && (
-          <select
-            value={activeTab?.id || ""}
-            onChange={(e) => {
-              setSelectedTabId(e.target.value);
-              setImgError(false);
-              setStreamKey(Date.now());
-            }}
-            className="max-w-xs truncate rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs font-medium text-slate-700"
-          >
-            {status.tabs.map((tab) => (
-              <option key={tab.id} value={tab.id}>
-                {tab.title.slice(0, 50)}
-              </option>
-            ))}
-          </select>
-        )}
-      </div>
+            <button onClick={reconnect} className="manifest-btn-secondary">
+              <Camera className="h-3.5 w-3.5" strokeWidth={1.75} /> Reconnect
+            </button>
+
+            <select
+              value={quality}
+              onChange={(e) => {
+                setQuality(Number(e.target.value));
+                setStreamKey(Date.now());
+              }}
+              aria-label="Stream quality"
+              className="manifest-input !w-auto font-mono !py-1.5"
+            >
+              <option value={50}>50% Fast</option>
+              <option value={65}>65% Smooth</option>
+              <option value={80}>80% Sharp</option>
+            </select>
+
+            <div className="flex items-center gap-1.5 text-xs">
+              <span className="font-mono text-[10px] font-semibold uppercase text-ink-muted">PORT</span>
+              <input
+                type="number"
+                value={cdpPort}
+                onChange={(e) => {
+                  setCdpPort(Number(e.target.value) || 9222);
+                  setStreamKey(Date.now());
+                }}
+                aria-label="CDP Port"
+                className="manifest-input !w-20 font-mono !py-1.5"
+              />
+            </div>
+          </div>
+
+          {status?.tabs && status.tabs.length > 0 && (
+            <select
+              value={activeTab?.id || ""}
+              onChange={(e) => {
+                setSelectedTabId(e.target.value);
+                setImgError(false);
+                setStreamKey(Date.now());
+              }}
+              aria-label="Active Chrome tab"
+              className="manifest-input max-w-xs truncate !py-1.5 font-mono"
+            >
+              {status.tabs.map((tab) => (
+                <option key={tab.id} value={tab.id}>
+                  {tab.title.slice(0, 50)}
+                </option>
+              ))}
+            </select>
+          )}
+        </div>
+      </section>
 
       {runNotice && (
-        <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-xs font-medium text-emerald-900">
+        <div className="rounded-md border border-harbor-border bg-harbor-tint px-4 py-2.5 text-xs font-medium text-harbor">
           {runNotice}
         </div>
       )}
 
-      {/* Main Grid: Live Viewport + Hermes Sub-Agent Reports */}
+      {/* Main 8/4 Deck */}
       <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
-        {/* Live Chrome Viewport */}
-        <div className="overflow-hidden rounded-xl border border-slate-200 bg-slate-950 shadow-sm lg:col-span-8">
-          <div className="flex items-center justify-between border-b border-slate-800 bg-slate-900 px-4 py-2.5 text-xs text-slate-300">
+        {/* Live Viewport */}
+        <div className="overflow-hidden rounded-md border border-hull bg-hull lg:col-span-8">
+          <div className="flex items-center justify-between border-b border-white/10 bg-deck px-4 py-2.5 text-xs text-[#C7CDD4]">
             <div className="flex min-w-0 items-center gap-2">
               <span
-                className={`h-2.5 w-2.5 shrink-0 rounded-full ${
-                  status?.connected && streaming ? "animate-pulse bg-emerald-400" : "bg-slate-500"
+                className={`h-2 w-2 shrink-0 rounded-full ${
+                  status?.connected && streaming ? "bg-[#2FA86E]" : "bg-[#6C757D]"
                 }`}
               />
-              <Globe className="h-3.5 w-3.5 shrink-0 text-slate-400" />
-              <span className="truncate font-mono text-[11px] text-slate-200">
-                {activeTab?.url || "Waiting for Chrome CDP..."}
+              <Globe className="h-3.5 w-3.5 shrink-0 text-[#8E96A0]" strokeWidth={1.75} />
+              <span className="truncate font-mono text-[11px] text-[#E3E7EB]">
+                {activeTab?.url || "Waiting for Chrome CDP connection..."}
               </span>
             </div>
-            <span className="ml-2 shrink-0 rounded bg-slate-800 px-2 py-0.5 font-mono text-[10px] font-semibold text-emerald-400">
-              {streaming && status?.connected ? "LIVE STREAM (CDP)" : "PAUSED"}
+            <span className="ml-2 shrink-0 rounded-sm border border-white/10 bg-hull px-2 py-0.5 font-mono text-[10px] font-semibold text-[#5FC4C4]">
+              {streaming && status?.connected ? "LIVE · CDP" : "PAUSED"}
             </span>
           </div>
 
-          <div className="flex min-h-[460px] items-center justify-center bg-slate-950 p-2">
+          <div className="flex min-h-[460px] items-center justify-center bg-hull p-2">
             {!status?.connected ? (
               <div className="max-w-md space-y-2 p-8 text-center">
-                <WifiOff className="mx-auto h-10 w-10 text-slate-500" />
-                <div className="text-sm font-bold text-white">Chrome CDP Port {cdpPort} Not Detected</div>
-                <p className="text-xs text-slate-400">
-                  Double-click{" "}
-                  <code className="rounded bg-slate-800 px-1.5 py-0.5 text-indigo-300">
+                <WifiOff className="mx-auto h-8 w-8 text-[#7A828C]" strokeWidth={1.5} />
+                <div className="text-sm font-semibold text-white">Chrome CDP Port {cdpPort} Offline</div>
+                <p className="text-xs leading-relaxed text-[#9AA3AC]">
+                  Launch{" "}
+                  <code className="rounded-sm bg-deck px-1.5 py-0.5 font-mono text-[#5FC4C4]">
                     {browserMode === "alibaba" ? "launch_alibaba_browser.bat" : "launch_fb_browser.bat"}
                   </code>{" "}
-                  in your project folder to open the dedicated {browserMode === "alibaba" ? "Alibaba" : "Facebook"} Chrome window on port {cdpPort}.
+                  in the workspace folder to attach the dedicated {browserMode === "alibaba" ? "Alibaba" : "Facebook"} Chrome profile on port {cdpPort}.
                 </p>
               </div>
             ) : imgError ? (
               <div className="space-y-3 p-8 text-center">
-                <div className="text-xs text-amber-300">Stream interrupted (tab navigated or reloaded).</div>
-                <button
-                  onClick={reconnect}
-                  className="rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-indigo-700"
-                >
+                <div className="font-mono text-xs text-[#F0D48A]">
+                  Stream interrupted (tab navigated or reloaded).
+                </div>
+                <button onClick={reconnect} className="manifest-btn-primary">
                   Reconnect Live Stream
                 </button>
               </div>
@@ -374,131 +374,140 @@ export const LiveBrowserPage: React.FC = () => {
               <img
                 key={mediaUrl}
                 src={mediaUrl}
-                alt="Live Chrome Facebook Stream"
+                alt="Live Chrome CDP Screencast"
                 onError={() => setImgError(true)}
-                className="max-h-[660px] w-full rounded-lg border border-slate-800 object-contain"
+                className="max-h-[660px] w-full rounded-sm border border-white/10 object-contain"
               />
             ) : null}
           </div>
         </div>
 
-        {/* Hermes Sub-Agent Activity & Reports */}
+        {/* Right Telemetry Stack */}
         <div className="flex flex-col gap-4 lg:col-span-4">
-          {/* Real-Time Activity Log */}
-          <div className="overflow-hidden rounded-xl border border-slate-200 bg-slate-950 text-slate-200">
-            <div className="flex items-center justify-between border-b border-slate-800 bg-slate-900 px-4 py-2.5">
-              <div className="flex items-center gap-2 text-xs font-bold text-slate-100">
-                <Terminal className="h-3.5 w-3.5 text-emerald-400" />
-                {browserMode === "alibaba" ? "Live Alibaba (:9223) Activity" : "Live Harvester / Sub-Agent Activity"}
+          {/* Live Log Terminal */}
+          <div className="overflow-hidden rounded-md border border-hull bg-hull text-[#D5D9DE]">
+            <div className="flex items-center justify-between border-b border-white/10 bg-deck px-4 py-2.5">
+              <div className="flex items-center gap-2 text-xs font-semibold text-white">
+                <Terminal className="h-3.5 w-3.5 text-[#5FC4C4]" strokeWidth={1.75} />
+                {browserMode === "alibaba" ? "Alibaba (:9223) Stream" : "Facebook (:9222) Stream"}
               </div>
-              <span className="font-mono text-[10px] text-slate-400">2s poll</span>
+              <span className="font-mono text-[10px] text-[#8E96A0]">2S POLL</span>
             </div>
-            <div className="max-h-[210px] overflow-y-auto p-3 font-mono text-[11px] leading-relaxed text-emerald-300 space-y-1">
+            <div className="max-h-[210px] space-y-1 overflow-y-auto p-3 font-mono text-[11px] leading-relaxed text-[#9ED6BD]">
               {activeLiveLog && activeLiveLog.length > 0 ? (
                 activeLiveLog.slice(-14).map((line, i) => (
-                  <div key={i} className="break-words">{line}</div>
+                  <div key={i} className="break-words">
+                    {line}
+                  </div>
                 ))
               ) : (
-                <div className="text-slate-500">
-                  Click &ldquo;Run FB Group Harvester (Real-Time)&rdquo; above or command Hermes to stream live steps here.
+                <div className="text-[#8E96A0]">
+                  Trigger a harvester, chatter, or watcher job above to stream live output here.
                 </div>
               )}
             </div>
           </div>
 
-          {/* Next Scheduled Moves (Live Hermes Schedule) */}
-          <div className="rounded-xl border border-slate-200 bg-white">
-            <div className="flex items-center justify-between border-b border-slate-200 px-4 py-2.5">
-              <div className="flex items-center gap-2 text-xs font-bold text-slate-900">
-                <Clock className="h-3.5 w-3.5 text-indigo-600" />
-                {browserMode === "alibaba" ? "Alibaba Next Moves (Autopilot)" : "Facebook Next Moves (Autopilot)"}
+          {/* Autopilot Schedule */}
+          <div className="manifest-panel overflow-hidden">
+            <div className="flex items-center justify-between border-b border-rule px-4 py-2.5">
+              <div className="flex items-center gap-2 text-xs font-semibold text-hull">
+                <Clock className="h-3.5 w-3.5 text-harbor" strokeWidth={1.75} />
+                {browserMode === "alibaba" ? "Alibaba Autopilot Schedule" : "Facebook Autopilot Schedule"}
               </div>
-              <span className="rounded bg-indigo-50 px-1.5 py-0.5 text-[10px] font-semibold text-indigo-700">
-                Fixed + Random Jitter
+              <span className="rounded-sm border border-harbor-border bg-harbor-tint px-1.5 py-0.5 font-mono text-[10px] font-semibold text-harbor">
+                JITTER ON
               </span>
             </div>
-            <div className="divide-y divide-slate-100">
+            <div className="divide-y divide-rule">
               {channelSchedule.length > 0 ? (
                 channelSchedule.map((job) => (
-                  <div key={job.name} className="flex items-start justify-between gap-2 px-3.5 py-2.5 text-xs">
+                  <div key={job.name} className="flex items-start justify-between gap-2 px-4 py-2.5 text-xs">
                     <div className="min-w-0">
-                      <div className="font-semibold text-slate-900">{job.label}</div>
-                      <div className="mt-0.5 text-[11px] text-slate-500">{job.cadence}</div>
-                      <div className="mt-0.5 text-[10px] text-slate-400">
-                        Last run: {job.last_display} ({job.last_status})
+                      <div className="font-semibold text-hull">{job.label}</div>
+                      <div className="mt-0.5 text-[11px] text-ink-muted">{job.cadence}</div>
+                      <div className="mt-0.5 font-mono text-[10px] text-ink-subtle">
+                        LAST {job.last_display} ({job.last_status})
                       </div>
                     </div>
                     <div className="shrink-0 text-right">
-                      <div className="font-mono text-xs font-bold text-indigo-700">{job.next_display}</div>
-                      <div className="mt-0.5 rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-slate-700">
+                      <div className="font-mono text-xs font-semibold text-harbor">{job.next_display}</div>
+                      <div className="mt-0.5 rounded-sm border border-rule bg-paper px-1.5 py-0.5 font-mono text-[10px] font-semibold text-hull">
                         {formatCountdown(job.mins_until)}
                       </div>
                     </div>
                   </div>
                 ))
               ) : (
-                <div className="p-3.5 text-xs text-slate-400">Loading Hermes autopilot schedule...</div>
+                <div className="space-y-2 p-4">
+                  <div className="h-4 w-48 animate-pulse rounded-sm bg-recessed" />
+                  <div className="h-3 w-32 animate-pulse rounded-sm bg-recessed" />
+                </div>
               )}
             </div>
           </div>
 
-          <div className="flex flex-1 flex-col rounded-xl border border-slate-200 bg-white">
-          <div className="flex items-center justify-between border-b border-slate-200 px-4 py-3">
-            <h2 className="text-sm font-bold text-slate-900">Hermes FB Sub-Agent Runs</h2>
-            <button
-              onClick={() => refetchReports()}
-              className="rounded-md p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
-              title="Refresh reports"
-            >
-              <RefreshCw className="h-3.5 w-3.5" />
-            </button>
-          </div>
-          <div className="flex-1 space-y-3 overflow-y-auto p-4 max-h-[400px]">
-            {reports.length === 0 ? (
-              <div className="rounded-lg border border-dashed border-slate-300 p-5 text-center text-xs text-slate-500">
-                No Hermes Facebook sub-agent reports yet. Trigger a run from{" "}
-                <code className="font-mono text-indigo-700">hermes -p freight-automation</code> and results will appear here live.
-              </div>
-            ) : (
-              reports.map((r) => (
-                <div key={r.run_id} className="rounded-lg border border-slate-200 bg-slate-50 p-3 text-xs space-y-2">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="truncate font-mono font-bold text-slate-800">{r.run_id}</span>
-                    {r.checkpoint_hit ? (
-                      <span className="inline-flex items-center gap-1 rounded-full bg-rose-100 px-2 py-0.5 text-[10px] font-bold text-rose-700">
-                        <AlertTriangle className="h-3 w-3" /> Checkpoint
+          {/* Sub-Agent Run Reports */}
+          <div className="manifest-panel flex flex-1 flex-col overflow-hidden">
+            <div className="flex items-center justify-between border-b border-rule px-4 py-2.5">
+              <h2 className="text-xs font-semibold text-hull">Sub-Agent Run History</h2>
+              <button
+                onClick={() => refetchReports()}
+                className="rounded-sm p-1 text-ink-subtle hover:bg-recessed hover:text-hull"
+                title="Refresh reports"
+                aria-label="Refresh reports"
+              >
+                <RefreshCw className="h-3.5 w-3.5" strokeWidth={1.75} />
+              </button>
+            </div>
+            <div className="max-h-[340px] flex-1 divide-y divide-rule overflow-y-auto">
+              {reports.length === 0 ? (
+                <div className="p-5 text-xs text-ink-muted">
+                  No sub-agent run reports logged yet. Trigger a run from the controls above or via{" "}
+                  <code className="font-mono text-harbor">hermes -p freight-automation</code>.
+                </div>
+              ) : (
+                reports.map((r) => (
+                  <div key={r.run_id} className="space-y-1.5 p-3.5 text-xs">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="truncate font-mono text-[11px] font-semibold text-hull">{r.run_id}</span>
+                      {r.checkpoint_hit ? (
+                        <span className="inline-flex items-center gap-1 rounded-sm border border-[#F5B8B4] bg-[#FEF2F2] px-1.5 py-0.5 font-mono text-[10px] font-semibold text-[#B42318]">
+                          <AlertTriangle className="h-3 w-3" strokeWidth={1.75} /> CHECKPOINT
+                        </span>
+                      ) : (
+                        <span className="inline-flex items-center gap-1 rounded-sm border border-[#B7DFC9] bg-[#ECF7F1] px-1.5 py-0.5 font-mono text-[10px] font-semibold text-[#157347]">
+                          <CheckCircle2 className="h-3 w-3" strokeWidth={1.75} /> {(r.status || "done").toUpperCase()}
+                        </span>
+                      )}
+                    </div>
+                    <div className="flex flex-wrap gap-1.5 font-mono text-[10px] text-ink-muted">
+                      <span className="rounded-sm border border-rule bg-paper px-1.5 py-0.5">
+                        {r.dry_run ? "DRY-RUN" : "LIVE"}
                       </span>
-                    ) : (
-                      <span className="inline-flex items-center gap-1 rounded-full bg-emerald-100 px-2 py-0.5 text-[10px] font-bold text-emerald-700">
-                        <CheckCircle2 className="h-3 w-3" /> {r.status || "done"}
+                      <span className="rounded-sm border border-rule bg-paper px-1.5 py-0.5">
+                        LEADS {r.forwarders_saved ?? 0}
                       </span>
+                      <span className="rounded-sm border border-rule bg-paper px-1.5 py-0.5">
+                        MSGS {r.messages_drafted_or_sent ?? 0}
+                      </span>
+                    </div>
+                    {r.findings && r.findings.length > 0 && (
+                      <ul className="list-disc space-y-0.5 pl-4 text-[11px] text-ink-muted">
+                        {r.findings.slice(0, 3).map((f, idx) => (
+                          <li key={idx}>{f}</li>
+                        ))}
+                      </ul>
+                    )}
+                    {r.received_at && (
+                      <div className="font-mono text-[10px] text-ink-subtle">
+                        {new Date(r.received_at).toLocaleString()}
+                      </div>
                     )}
                   </div>
-                  <div className="flex flex-wrap gap-1.5 text-[11px]">
-                    <span className="rounded bg-white px-2 py-0.5 font-mono ring-1 ring-slate-200">
-                      {r.dry_run ? "DRY-RUN" : "LIVE"}
-                    </span>
-                    <span className="rounded bg-white px-2 py-0.5 font-mono ring-1 ring-slate-200">
-                      Leads: {r.forwarders_saved ?? 0}
-                    </span>
-                    <span className="rounded bg-white px-2 py-0.5 font-mono ring-1 ring-slate-200">
-                      Msgs: {r.messages_drafted_or_sent ?? 0}
-                    </span>
-                  </div>
-                  {r.findings && r.findings.length > 0 && (
-                    <ul className="list-disc pl-4 text-[11px] text-slate-600 space-y-0.5">
-                      {r.findings.slice(0, 3).map((f, idx) => (
-                        <li key={idx}>{f}</li>
-                      ))}
-                    </ul>
-                  )}
-                  {r.received_at && (
-                    <div className="text-[10px] text-slate-400">{new Date(r.received_at).toLocaleString()}</div>
-                  )}
-                </div>
-              ))
-            )}
-          </div>
+                ))
+              )}
+            </div>
           </div>
         </div>
       </div>

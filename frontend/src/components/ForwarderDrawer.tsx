@@ -6,10 +6,13 @@ import {
   Copy,
   ExternalLink,
   Mail,
+  MapPin,
   MessageCircle,
   MessageSquarePlus,
+  Paperclip,
   Pencil,
   Send,
+  Star,
   Trash2,
   Warehouse,
   X,
@@ -17,6 +20,7 @@ import {
 import { api, AssistedDraft } from "../api/client";
 import { FlagBadge, StateBadge } from "./FlagBadge";
 import { PasteReplyModal } from "./PasteReplyModal";
+import { WaybillStrip } from "./WaybillStrip";
 
 interface ForwarderDrawerProps {
   forwarderId: number;
@@ -49,7 +53,7 @@ export const ForwarderDrawer: React.FC<ForwarderDrawerProps> = ({ forwarderId, o
       qc.invalidateQueries({ queryKey: ["forwarder", forwarderId] });
       qc.invalidateQueries({ queryKey: ["forwarders"] });
       qc.invalidateQueries({ queryKey: ["stats"] });
-      setFeedback(`Initial bilingual email ${m.status === "dry_run" ? "simulated (Dry-Run)" : "sent"}!`);
+      setFeedback(`Initial bilingual email ${m.status === "dry_run" ? "simulated (Dry-Run)" : "sent"}.`);
     },
     onError: (e: Error) => setFeedback(`Error: ${e.message}`),
   });
@@ -59,7 +63,7 @@ export const ForwarderDrawer: React.FC<ForwarderDrawerProps> = ({ forwarderId, o
     onSuccess: (m) => {
       qc.invalidateQueries({ queryKey: ["forwarder", forwarderId] });
       qc.invalidateQueries({ queryKey: ["forwarders"] });
-      setFeedback(`Step 4 warehouse request ${m.status === "dry_run" ? "simulated (Dry-Run)" : "sent"}!`);
+      setFeedback(`Step 4 warehouse request ${m.status === "dry_run" ? "simulated (Dry-Run)" : "sent"}.`);
     },
     onError: (e: Error) => setFeedback(`Error: ${e.message}`),
   });
@@ -101,7 +105,7 @@ export const ForwarderDrawer: React.FC<ForwarderDrawerProps> = ({ forwarderId, o
     const d = draft || (await api.getAssistedDraft(forwarderId));
     setDraft(d);
     navigator.clipboard.writeText(d.message_text);
-    setFeedback("Message copied to clipboard! Paste with Ctrl+V in Facebook Messenger.");
+    setFeedback("Message copied to clipboard. Paste with Ctrl+V in Facebook Messenger.");
     const url = fwd?.website_url || "";
     const fbMatch = url.match(/facebook\.com\/(?!groups\/|search\/|watch\/)([A-Za-z0-9._-]+)/i);
     const target = fbMatch ? `https://m.me/${fbMatch[1]}` : url || "https://www.facebook.com/messages/t/";
@@ -117,9 +121,11 @@ export const ForwarderDrawer: React.FC<ForwarderDrawerProps> = ({ forwarderId, o
 
   if (isLoading || !fwd) {
     return (
-      <div className="fixed inset-0 z-40 flex justify-end bg-slate-900/40">
-        <div className="flex h-full w-full max-w-2xl items-center justify-center bg-white p-8 text-sm text-slate-500">
-          Loading forwarder profile...
+      <div className="fixed inset-0 z-40 flex justify-end bg-hull/40 backdrop-blur-[2px]">
+        <div className="flex h-full w-full max-w-2xl flex-col bg-ledger p-6">
+          <div className="h-6 w-56 animate-pulse rounded-sm bg-recessed" />
+          <div className="mt-4 h-36 w-full animate-pulse rounded-sm bg-recessed" />
+          <div className="mt-4 h-48 w-full animate-pulse rounded-sm bg-recessed" />
         </div>
       </div>
     );
@@ -128,96 +134,108 @@ export const ForwarderDrawer: React.FC<ForwarderDrawerProps> = ({ forwarderId, o
   const q = fwd.quote;
 
   return (
-    <div className="fixed inset-0 z-40 flex justify-end bg-slate-900/40 backdrop-blur-xs">
-      <div className="flex h-full w-full max-w-3xl flex-col bg-white shadow-2xl">
+    <div className="fixed inset-0 z-40 flex justify-end bg-hull/45 backdrop-blur-[2px]">
+      <div className="flex h-full w-full max-w-3xl flex-col border-l border-rule bg-ledger shadow-2xl">
+        <WaybillStrip
+          index={`FWD-${String(fwd.id).padStart(3, "0")}`}
+          origin="FORWARDER DOSSIER"
+          destination="MNL · BAESA 1106"
+          modeTag={`SCORE ${q?.compliance_score ?? 0}/100`}
+        />
+
         {/* Header */}
-        <div className="flex items-start justify-between border-b border-slate-200 px-6 py-4">
-          <div className="space-y-1">
-            <div className="flex items-center gap-2.5">
-              <Building2 className="h-5 w-5 text-indigo-600" />
-              <h2 className="text-lg font-bold text-slate-900">{fwd.company_name}</h2>
+        <div className="flex items-start justify-between gap-4 border-b border-rule px-6 py-4">
+          <div className="min-w-0 space-y-1.5">
+            <div className="flex flex-wrap items-center gap-2">
+              <Building2 className="h-4 w-4 shrink-0 text-harbor" strokeWidth={1.75} />
+              <h2 className="truncate text-base font-semibold tracking-tight text-hull">{fwd.company_name}</h2>
               <StateBadge state={fwd.state} />
             </div>
-            <div className="flex flex-wrap items-center gap-3 text-xs text-slate-500">
+            <div className="flex flex-wrap items-center gap-3 font-mono text-[11px] text-ink-muted">
               {fwd.google_rating != null && (
-                <span className="inline-flex items-center rounded-md border border-amber-200 bg-amber-50 px-2 py-0.5 font-mono text-[11px] font-semibold text-amber-800">
-                  ★ {fwd.google_rating.toFixed(1)} ({fwd.google_reviews_count ?? 0} Google reviews)
+                <span className="inline-flex items-center gap-1 rounded-sm border border-[#F0D48A] bg-[#FEF8E8] px-1.5 py-0.5 text-[10px] font-semibold text-[#9A5B13]">
+                  <Star className="h-2.5 w-2.5 fill-current" strokeWidth={1.75} />
+                  {fwd.google_rating.toFixed(1)} ({fwd.google_reviews_count ?? 0})
                 </span>
               )}
-              {fwd.primary_email && <span className="font-mono">{fwd.primary_email}</span>}
-              {fwd.phone_numbers && fwd.phone_numbers.length > 0 && (
-                <span className="font-mono">Tel: {fwd.phone_numbers[0]}</span>
-              )}
-              {fwd.whatsapp_number && <span className="font-mono">WA: {fwd.whatsapp_number}</span>}
-              {fwd.wechat_id && <span className="font-mono">WeChat: {fwd.wechat_id}</span>}
-              {fwd.telegram_handle && <span className="font-mono">TG: {fwd.telegram_handle}</span>}
+              {fwd.primary_email && <span>{fwd.primary_email}</span>}
+              {fwd.phone_numbers && fwd.phone_numbers.length > 0 && <span>TEL {fwd.phone_numbers[0]}</span>}
+              {fwd.whatsapp_number && <span>WA {fwd.whatsapp_number}</span>}
+              {fwd.wechat_id && <span>WX {fwd.wechat_id}</span>}
+              {fwd.telegram_handle && <span>TG {fwd.telegram_handle}</span>}
               {fwd.website_url && (
                 <a
                   href={fwd.website_url}
                   target="_blank"
                   rel="noreferrer"
-                  className="inline-flex items-center gap-1 text-indigo-600 hover:underline"
+                  className="inline-flex items-center gap-1 font-semibold text-harbor hover:underline"
                 >
-                  {fwd.domain === "facebook.com" ? "Open FB Page" : "Website"} <ExternalLink className="h-3 w-3" />
+                  {fwd.domain === "facebook.com" ? "Open FB Page" : "Open Website"}
+                  <ExternalLink className="h-3 w-3" strokeWidth={1.75} />
                 </a>
               )}
             </div>
             {fwd.maps_address && (
-              <div className="text-[11px] text-slate-500">📍 Verified Maps Address: {fwd.maps_address}</div>
+              <div className="flex items-center gap-1 text-[11px] text-ink-muted">
+                <MapPin className="h-3 w-3 shrink-0 text-ink-subtle" strokeWidth={1.75} />
+                <span>{fwd.maps_address}</span>
+              </div>
             )}
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex shrink-0 items-center gap-1.5">
             <button
               onClick={() => {
                 if (confirm(`Delete ${fwd.company_name}?`)) deleteMut.mutate();
               }}
-              className="rounded-lg p-1.5 text-slate-400 hover:bg-rose-50 hover:text-rose-600"
+              className="rounded-sm p-2 text-ink-subtle transition hover:bg-[#FEF2F2] hover:text-[#B42318]"
               title="Delete forwarder"
+              aria-label="Delete forwarder"
             >
-              <Trash2 className="h-4 w-4" />
+              <Trash2 className="h-4 w-4" strokeWidth={1.75} />
             </button>
-            <button onClick={onClose} className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700">
-              <X className="h-5 w-5" />
+            <button
+              onClick={onClose}
+              className="rounded-sm p-2 text-ink-subtle transition hover:bg-recessed hover:text-hull"
+              aria-label="Close drawer"
+            >
+              <X className="h-5 w-5" strokeWidth={1.75} />
             </button>
           </div>
         </div>
 
         {/* Action Toolbar */}
-        <div className="flex flex-wrap items-center gap-2 border-b border-slate-200 bg-slate-50 px-6 py-3">
+        <div className="flex flex-wrap items-center gap-2 border-b border-rule bg-paper/70 px-6 py-3">
           {fwd.primary_email && (
             <>
               <button
                 onClick={() => outreachMut.mutate()}
                 disabled={outreachMut.isPending}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-50"
+                className="manifest-btn-primary !min-h-[32px] !py-1"
               >
-                <Mail className="h-3.5 w-3.5" />
-                Send Initial Bilingual Email
+                <Mail className="h-3.5 w-3.5" strokeWidth={1.75} />
+                Send Bilingual Email
               </button>
               <button
                 onClick={() => whMut.mutate()}
                 disabled={whMut.isPending}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-cyan-300 bg-cyan-50 px-3 py-1.5 text-xs font-semibold text-cyan-800 hover:bg-cyan-100 disabled:opacity-50"
+                className="manifest-btn-secondary !min-h-[32px] !py-1"
               >
-                <Warehouse className="h-3.5 w-3.5" />
-                Request CN/PH Warehouses (Step 4)
+                <Warehouse className="h-3.5 w-3.5" strokeWidth={1.75} />
+                Request Warehouses (Step 4)
               </button>
             </>
           )}
           <button
             onClick={() => draftMut.mutate()}
             disabled={draftMut.isPending}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100"
+            className="manifest-btn-secondary !min-h-[32px] !py-1"
           >
-            <Send className="h-3.5 w-3.5" />
-            Generate WA / WeChat / TG Message
+            <Send className="h-3.5 w-3.5" strokeWidth={1.75} />
+            Generate Assisted Draft
           </button>
           {fwd.domain === "facebook.com" && (
-            <button
-              onClick={openMessengerWithCopy}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-blue-700"
-            >
-              <MessageCircle className="h-3.5 w-3.5" />
+            <button onClick={openMessengerWithCopy} className="manifest-btn-dark !min-h-[32px] !py-1">
+              <MessageCircle className="h-3.5 w-3.5" strokeWidth={1.75} />
               Copy & Open FB Messenger
             </button>
           )}
@@ -232,73 +250,85 @@ export const ForwarderDrawer: React.FC<ForwarderDrawerProps> = ({ forwarderId, o
               });
               setEditingContact((v) => !v);
             }}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100"
+            className="manifest-btn-secondary !min-h-[32px] !py-1"
           >
-            <Pencil className="h-3.5 w-3.5" /> Edit Contact
+            <Pencil className="h-3.5 w-3.5" strokeWidth={1.75} /> Edit Contact
           </button>
-          <button
-            onClick={() => setShowPaste(true)}
-            className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700"
-          >
-            <MessageSquarePlus className="h-3.5 w-3.5" />
-            Paste Reply / Upload Rate Card
+          <button onClick={() => setShowPaste(true)} className="manifest-btn-primary !min-h-[32px] !py-1">
+            <MessageSquarePlus className="h-3.5 w-3.5" strokeWidth={1.75} />
+            Paste Reply / Rate Card
           </button>
         </div>
 
         {feedback && (
-          <div className="border-b border-indigo-100 bg-indigo-50 px-6 py-2 text-xs font-medium text-indigo-800">
+          <div className="border-b border-harbor-border bg-harbor-tint px-6 py-2 font-mono text-[11px] font-medium text-harbor">
             {feedback}
           </div>
         )}
 
-        {/* Scrollable Content */}
+        {/* Scrollable Body */}
         <div className="flex-1 space-y-6 overflow-y-auto p-6">
           {editingContact && (
-            <div className="rounded-xl border border-slate-300 bg-slate-50 p-4 space-y-3">
-              <div className="text-xs font-bold text-slate-800">Edit Forwarder Contacts</div>
-              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                <input
-                  value={contactForm.primary_email}
-                  onChange={(e) => setContactForm({ ...contactForm, primary_email: e.target.value })}
-                  placeholder="Email"
-                  className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs"
-                />
-                <input
-                  value={contactForm.whatsapp_number}
-                  onChange={(e) => setContactForm({ ...contactForm, whatsapp_number: e.target.value })}
-                  placeholder="WhatsApp (+63 / +86)"
-                  className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs"
-                />
-                <input
-                  value={contactForm.wechat_id}
-                  onChange={(e) => setContactForm({ ...contactForm, wechat_id: e.target.value })}
-                  placeholder="WeChat ID"
-                  className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs"
-                />
-                <input
-                  value={contactForm.telegram_handle}
-                  onChange={(e) => setContactForm({ ...contactForm, telegram_handle: e.target.value })}
-                  placeholder="Telegram (@handle)"
-                  className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs"
-                />
-                <input
-                  value={contactForm.website_url}
-                  onChange={(e) => setContactForm({ ...contactForm, website_url: e.target.value })}
-                  placeholder="Website / FB Page URL"
-                  className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs sm:col-span-2"
-                />
+            <div className="space-y-3 rounded-md border border-rule bg-paper p-4">
+              <div className="manifest-kicker">EDIT FORWARDER CONTACTS</div>
+              <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                <div>
+                  <label className="manifest-label">Email</label>
+                  <input
+                    value={contactForm.primary_email}
+                    onChange={(e) => setContactForm({ ...contactForm, primary_email: e.target.value })}
+                    placeholder="sales@forwarder.com"
+                    className="manifest-input font-mono"
+                  />
+                </div>
+                <div>
+                  <label className="manifest-label">WhatsApp (+63 / +86)</label>
+                  <input
+                    value={contactForm.whatsapp_number}
+                    onChange={(e) => setContactForm({ ...contactForm, whatsapp_number: e.target.value })}
+                    placeholder="+86..."
+                    className="manifest-input font-mono"
+                  />
+                </div>
+                <div>
+                  <label className="manifest-label">WeChat ID</label>
+                  <input
+                    value={contactForm.wechat_id}
+                    onChange={(e) => setContactForm({ ...contactForm, wechat_id: e.target.value })}
+                    placeholder="wx_id"
+                    className="manifest-input font-mono"
+                  />
+                </div>
+                <div>
+                  <label className="manifest-label">Telegram (@handle)</label>
+                  <input
+                    value={contactForm.telegram_handle}
+                    onChange={(e) => setContactForm({ ...contactForm, telegram_handle: e.target.value })}
+                    placeholder="@handle"
+                    className="manifest-input font-mono"
+                  />
+                </div>
+                <div className="sm:col-span-2">
+                  <label className="manifest-label">Website / FB Page URL</label>
+                  <input
+                    value={contactForm.website_url}
+                    onChange={(e) => setContactForm({ ...contactForm, website_url: e.target.value })}
+                    placeholder="https://..."
+                    className="manifest-input font-mono"
+                  />
+                </div>
               </div>
               <div className="flex justify-end gap-2">
                 <button
                   onClick={() => setEditingContact(false)}
-                  className="rounded-lg border border-slate-300 bg-white px-3 py-1 text-xs font-semibold text-slate-700"
+                  className="manifest-btn-secondary !min-h-[32px] !py-1"
                 >
                   Cancel
                 </button>
                 <button
                   onClick={() => updateContactMut.mutate()}
                   disabled={updateContactMut.isPending}
-                  className="rounded-lg bg-indigo-600 px-3 py-1 text-xs font-semibold text-white hover:bg-indigo-700"
+                  className="manifest-btn-primary !min-h-[32px] !py-1"
                 >
                   Save Contacts
                 </button>
@@ -306,29 +336,30 @@ export const ForwarderDrawer: React.FC<ForwarderDrawerProps> = ({ forwarderId, o
             </div>
           )}
 
-          {/* Assisted Draft Box */}
+          {/* Assisted Draft */}
           {draft && (
-            <div className="rounded-xl border border-indigo-200 bg-indigo-50/40 p-4">
+            <div className="rounded-md border border-harbor-border bg-harbor-tint/45 p-4">
               <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
-                <span className="text-xs font-bold uppercase tracking-wide text-indigo-800">
-                  Assisted Outreach Draft ({draft.stage} · {draft.language})
+                <span className="font-mono text-[10px] font-semibold uppercase tracking-wider text-harbor">
+                  ASSISTED DRAFT · {draft.stage} ({draft.language})
                 </span>
-                <div className="flex items-center gap-2">
-                  <button
-                    onClick={copyDraft}
-                    className="inline-flex items-center gap-1 rounded-md bg-white px-2.5 py-1 text-xs font-semibold text-slate-700 shadow-xs ring-1 ring-slate-200 hover:bg-slate-50"
-                  >
-                    {copied ? <Check className="h-3.5 w-3.5 text-emerald-600" /> : <Copy className="h-3.5 w-3.5" />}
-                    {copied ? "Copied!" : "Copy Message"}
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <button onClick={copyDraft} className="manifest-btn-secondary !min-h-[30px] !py-1">
+                    {copied ? (
+                      <Check className="h-3.5 w-3.5 text-[#157347]" strokeWidth={1.75} />
+                    ) : (
+                      <Copy className="h-3.5 w-3.5" strokeWidth={1.75} />
+                    )}
+                    {copied ? "Copied" : "Copy"}
                   </button>
                   {draft.whatsapp_url && (
                     <a
                       href={draft.whatsapp_url}
                       target="_blank"
                       rel="noreferrer"
-                      className="rounded-md bg-emerald-600 px-2.5 py-1 text-xs font-semibold text-white hover:bg-emerald-700"
+                      className="manifest-btn-primary !min-h-[30px] !py-1"
                     >
-                      Open WhatsApp
+                      WhatsApp
                     </a>
                   )}
                   {draft.telegram_url && (
@@ -336,109 +367,115 @@ export const ForwarderDrawer: React.FC<ForwarderDrawerProps> = ({ forwarderId, o
                       href={draft.telegram_url}
                       target="_blank"
                       rel="noreferrer"
-                      className="rounded-md bg-sky-600 px-2.5 py-1 text-xs font-semibold text-white hover:bg-sky-700"
+                      className="manifest-btn-secondary !min-h-[30px] !py-1"
                     >
-                      Open Telegram
+                      Telegram
                     </a>
                   )}
                   <button
                     onClick={() => markSentMut.mutate("whatsapp")}
-                    className="rounded-md bg-slate-800 px-2.5 py-1 text-xs font-semibold text-white hover:bg-slate-900"
+                    className="manifest-btn-dark !min-h-[30px] !py-1"
                   >
                     Mark Sent
                   </button>
                 </div>
               </div>
-              <pre className="max-h-56 overflow-y-auto whitespace-pre-wrap rounded-lg border border-slate-200 bg-white p-3 font-sans text-xs text-slate-700">
+              <pre className="max-h-56 overflow-y-auto whitespace-pre-wrap rounded-sm border border-rule bg-ledger p-3 font-sans text-xs leading-relaxed text-hull">
                 {draft.message_text}
               </pre>
             </div>
           )}
 
-          {/* Structured Quote Card */}
+          {/* Structured Quote Ledger */}
           {q && (
-            <div className="rounded-xl border border-slate-200 bg-white p-5">
-              <div className="mb-4 flex items-center justify-between">
-                <div>
-                  <h3 className="text-sm font-bold text-slate-900">Extracted Quote & Requirement Flags</h3>
-                  {q.ai_summary_en && <p className="mt-0.5 text-xs text-slate-600">{q.ai_summary_en}</p>}
+            <div className="manifest-panel overflow-hidden">
+              <div className="flex flex-wrap items-center justify-between gap-3 border-b border-rule px-5 py-3.5">
+                <div className="max-w-[60ch]">
+                  <div className="manifest-kicker">EXTRACTED QUOTE LEDGER</div>
+                  {q.ai_summary_en && <p className="mt-1 text-xs leading-relaxed text-ink-muted">{q.ai_summary_en}</p>}
                 </div>
                 <div className="text-right">
-                  <div className="font-mono text-2xl font-bold text-slate-900">
+                  <div className="font-mono text-2xl font-semibold text-hull">
                     {q.compliance_score}
-                    <span className="text-xs font-normal text-slate-400">/100</span>
+                    <span className="text-xs font-normal text-ink-subtle">/100</span>
                   </div>
-                  <div className="text-[11px] font-medium text-slate-500">Compliance Score</div>
+                  <div className="font-mono text-[10px] uppercase text-ink-subtle">Compliance</div>
                 </div>
               </div>
 
-              <div className="grid grid-cols-2 gap-3 text-xs sm:grid-cols-3">
-                <div className="rounded-lg bg-slate-50 p-3">
-                  <div className="text-[11px] font-medium text-slate-500">LCL Rate / CBM</div>
-                  <div className="mt-1 font-mono font-semibold text-slate-900">{q.lcl_rate_per_cbm || "—"}</div>
-                  <div className="mt-1.5 flex items-center gap-1.5">
-                    <FlagBadge flag={q.flags?.lcl_pro_rata} label={`Pro-rata: ${q.lcl_pro_rata_status}`} />
+              <div className="grid grid-cols-2 divide-y divide-rule text-xs sm:grid-cols-3 sm:divide-x">
+                <div className="p-4">
+                  <div className="manifest-kicker">LCL / CBM</div>
+                  <div className="mt-1 font-mono text-sm font-semibold text-hull">
+                    {q.lcl_rate_per_cbm ? `${q.lcl_currency || ""} ${q.lcl_rate_per_cbm}`.trim() : "—"}
+                  </div>
+                  <div className="mt-2">
+                    <FlagBadge flag={q.flags?.lcl_pro_rata} label={`PRO-RATA: ${q.lcl_pro_rata_status.toUpperCase()}`} />
                   </div>
                 </div>
-                <div className="rounded-lg bg-slate-50 p-3">
-                  <div className="text-[11px] font-medium text-slate-500">Airfreight (Weight/Vol) & FCL</div>
-                  <div className="mt-1 font-mono font-semibold text-slate-900">{q.air_rate_per_kg || "—"}</div>
-                  <div className="mt-1 text-[11px] text-slate-500">
-                    Divisor: {q.air_volumetric_divisor || "—"}
+                <div className="p-4">
+                  <div className="manifest-kicker">AIRFREIGHT / KG</div>
+                  <div className="mt-1 font-mono text-sm font-semibold text-hull">
+                    {q.air_rate_per_kg ? `${q.air_currency || ""} ${q.air_rate_per_kg}`.trim() : "—"}
+                  </div>
+                  <div className="mt-1 font-mono text-[11px] text-ink-muted">
+                    DIV {q.air_volumetric_divisor || "—"}
                   </div>
                   {(q.fcl_20ft_rate || q.fcl_40ft_rate || q.fcl_40hq_rate) && (
-                    <div className="mt-1 font-mono text-[11px] text-indigo-700">
-                      FCL: {[q.fcl_20ft_rate, q.fcl_40ft_rate, q.fcl_40hq_rate].filter(Boolean).join(" / ")}
+                    <div className="mt-1 font-mono text-[10px] text-harbor">
+                      FCL {[q.fcl_20ft_rate, q.fcl_40ft_rate, q.fcl_40hq_rate].filter(Boolean).join(" / ")}
                     </div>
                   )}
                 </div>
-                <div className="rounded-lg bg-slate-50 p-3">
-                  <div className="text-[11px] font-medium text-slate-500">Containers/Wk & Transit</div>
-                  <div className="mt-1 font-mono font-semibold text-slate-900">{q.containers_per_week || "—"}</div>
-                  <div className="mt-1 text-[11px] text-slate-600">
-                    Sea: {q.lcl_transit_days || "—"} · Air: {q.air_transit_days || "—"}
+                <div className="p-4">
+                  <div className="manifest-kicker">SCHEDULE & TRANSIT</div>
+                  <div className="mt-1 font-mono text-sm font-semibold text-hull">{q.containers_per_week || "—"}</div>
+                  <div className="mt-1 font-mono text-[11px] text-ink-muted">
+                    SEA {q.lcl_transit_days || "—"} · AIR {q.air_transit_days || "—"}
                   </div>
                 </div>
-                <div className="rounded-lg bg-slate-50 p-3">
-                  <div className="text-[11px] font-medium text-slate-500">Free Inspection</div>
-                  <div className="mt-1.5">
-                    <FlagBadge flag={q.flags?.free_inspection} label={q.free_inspection_status} />
+                <div className="p-4">
+                  <div className="manifest-kicker">FRAGILE TAPE</div>
+                  <div className="mt-2">
+                    <FlagBadge flag={q.flags?.fragile_tape} label={q.fragile_tape_status.toUpperCase()} />
                   </div>
-                  {q.free_inspection_notes && <div className="mt-1 text-[11px] text-slate-500">{q.free_inspection_notes}</div>}
+                  {q.fragile_tape_notes && <div className="mt-1 text-[11px] text-ink-muted">{q.fragile_tape_notes}</div>}
                 </div>
-                <div className="rounded-lg bg-slate-50 p-3">
-                  <div className="text-[11px] font-medium text-slate-500">Fragile Tape Labeling</div>
-                  <div className="mt-1.5">
-                    <FlagBadge flag={q.flags?.fragile_tape} label={q.fragile_tape_status} />
+                <div className="p-4">
+                  <div className="manifest-kicker">INSPECTION (OPTIONAL)</div>
+                  <div className="mt-2">
+                    <FlagBadge flag={q.flags?.free_inspection} label={q.free_inspection_status.toUpperCase()} />
                   </div>
-                  {q.fragile_tape_notes && <div className="mt-1 text-[11px] text-slate-500">{q.fragile_tape_notes}</div>}
+                  {q.free_inspection_notes && (
+                    <div className="mt-1 text-[11px] text-ink-muted">{q.free_inspection_notes}</div>
+                  )}
                 </div>
-                <div className="rounded-lg bg-slate-50 p-3">
-                  <div className="text-[11px] font-medium text-slate-500">DDP & COD (Delivery First)</div>
-                  <div className="mt-1.5 flex flex-wrap gap-1">
-                    <FlagBadge flag={q.flags?.ddp} label={`DDP: ${q.ddp_to_hc_status}`} />
-                    <FlagBadge flag={q.flags?.cod} label={`COD: ${q.cod_delivery_first_status}`} />
+                <div className="p-4">
+                  <div className="manifest-kicker">DDP & COD</div>
+                  <div className="mt-2 flex flex-wrap gap-1">
+                    <FlagBadge flag={q.flags?.ddp} label={`DDP: ${q.ddp_to_hc_status.toUpperCase()}`} />
+                    <FlagBadge flag={q.flags?.cod} label={`COD: ${q.cod_delivery_first_status.toUpperCase()}`} />
                   </div>
-                  {q.cod_notes && <div className="mt-1 text-[11px] text-slate-500">{q.cod_notes}</div>}
+                  {q.cod_notes && <div className="mt-1 text-[11px] text-ink-muted">{q.cod_notes}</div>}
                 </div>
               </div>
 
               {/* Step 4 Warehouses */}
-              <div className="mt-4 grid grid-cols-1 gap-3 border-t border-slate-200 pt-4 sm:grid-cols-2">
-                <div className="rounded-lg border border-slate-200 p-3 text-xs">
-                  <div className="font-semibold text-slate-800">China Warehouse (Step 4)</div>
-                  <p className="mt-1 text-slate-600">{q.china_warehouse_address || "Not provided yet"}</p>
+              <div className="grid grid-cols-1 divide-y divide-rule border-t border-rule bg-paper/45 sm:grid-cols-2 sm:divide-x sm:divide-y-0">
+                <div className="p-4 text-xs">
+                  <div className="manifest-kicker">CHINA WAREHOUSE (STEP 4)</div>
+                  <p className="mt-1 text-hull">{q.china_warehouse_address || "Not provided yet"}</p>
                   {(q.china_contact_person || q.china_contact_number) && (
-                    <p className="mt-1 font-mono text-[11px] text-slate-500">
+                    <p className="mt-1 font-mono text-[11px] text-ink-muted">
                       {q.china_contact_person} {q.china_contact_number}
                     </p>
                   )}
                 </div>
-                <div className="rounded-lg border border-slate-200 p-3 text-xs">
-                  <div className="font-semibold text-slate-800">Philippines Warehouse & Contact (Step 4)</div>
-                  <p className="mt-1 text-slate-600">{q.ph_warehouse_address || "Not provided yet"}</p>
-                  <p className="mt-1 font-mono text-[11px] text-slate-700">
-                    {q.ph_contact_person || "No contact name"} · {q.ph_contact_number || "No PH number"}
+                <div className="p-4 text-xs">
+                  <div className="manifest-kicker">PHILIPPINES WAREHOUSE & CONTACT (STEP 4)</div>
+                  <p className="mt-1 text-hull">{q.ph_warehouse_address || "Not provided yet"}</p>
+                  <p className="mt-1 font-mono text-[11px] font-semibold text-harbor">
+                    {q.ph_contact_person || "No contact name"} · {q.ph_contact_number || "No number"}
                   </p>
                 </div>
               </div>
@@ -447,54 +484,61 @@ export const ForwarderDrawer: React.FC<ForwarderDrawerProps> = ({ forwarderId, o
 
           {/* Conversation History */}
           <div>
-            <h3 className="mb-3 text-sm font-bold text-slate-900">
-              Bilingual Conversation Thread ({fwd.messages?.length ?? 0})
-            </h3>
-            {(!fwd.messages || fwd.messages.length === 0) ? (
-              <div className="rounded-xl border border-dashed border-slate-300 p-6 text-center text-xs text-slate-500">
-                No messages yet. Send the initial bilingual inquiry or paste a WeChat/WhatsApp reply above.
+            <div className="mb-3 flex items-center justify-between">
+              <h3 className="text-sm font-semibold text-hull">
+                Conversation Log <span className="font-mono text-xs text-ink-subtle">({fwd.messages?.length ?? 0})</span>
+              </h3>
+            </div>
+            {!fwd.messages || fwd.messages.length === 0 ? (
+              <div className="rounded-md border border-dashed border-[#C8C8C0] bg-paper p-6 text-center text-xs text-ink-muted">
+                No messages logged yet. Send an initial inquiry or click{" "}
+                <strong className="text-hull">Paste Reply / Rate Card</strong> above.
               </div>
             ) : (
               <div className="space-y-3">
                 {fwd.messages.map((m) => (
                   <div
                     key={m.id}
-                    className={`rounded-xl border p-4 text-xs ${
+                    className={`rounded-md border p-4 text-xs ${
                       m.direction === "outbound"
-                        ? "border-indigo-200 bg-indigo-50/50"
-                        : "border-emerald-200 bg-emerald-50/40"
+                        ? "border-harbor-border bg-harbor-tint/45"
+                        : "border-rule bg-ledger"
                     }`}
                   >
-                    <div className="mb-2 flex items-center justify-between text-[11px] text-slate-500">
-                      <span className="font-bold uppercase text-slate-800">
-                        {m.direction === "outbound" ? "Agent → Forwarder" : "Forwarder → Agent"} ({m.channel}) ·{" "}
-                        <span className="font-mono">{m.status}</span>
+                    <div className="mb-2 flex flex-wrap items-center justify-between gap-2 border-b border-rule/70 pb-1.5 font-mono text-[10px] text-ink-muted">
+                      <span className="font-semibold uppercase text-hull">
+                        {m.direction === "outbound" ? "AGENT → FORWARDER" : "FORWARDER → AGENT"} ({m.channel}) · {m.status}
                       </span>
                       <span>{new Date(m.created_at).toLocaleString()}</span>
                     </div>
-                    {m.subject && <div className="mb-1.5 font-semibold text-slate-800">{m.subject}</div>}
+                    {m.subject && <div className="mb-1.5 font-semibold text-hull">{m.subject}</div>}
                     {m.direction === "inbound" && m.body_english && m.body_english !== m.body_original ? (
                       <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
-                        <div className="rounded-lg bg-white p-2.5 ring-1 ring-slate-200">
-                          <div className="mb-1 text-[10px] font-bold uppercase text-emerald-700">English Translation</div>
-                          <div className="whitespace-pre-wrap text-slate-800">{m.body_english}</div>
+                        <div className="rounded-sm border border-rule bg-paper/60 p-2.5">
+                          <div className="mb-1 font-mono text-[10px] font-semibold uppercase text-harbor">
+                            English Translation
+                          </div>
+                          <div className="whitespace-pre-wrap leading-relaxed text-hull">{m.body_english}</div>
                         </div>
-                        <div className="rounded-lg bg-slate-50 p-2.5 ring-1 ring-slate-200">
-                          <div className="mb-1 text-[10px] font-bold uppercase text-slate-500">Original Message</div>
-                          <div className="whitespace-pre-wrap text-slate-700">{m.body_original}</div>
+                        <div className="rounded-sm border border-rule bg-ledger p-2.5">
+                          <div className="mb-1 font-mono text-[10px] font-semibold uppercase text-ink-subtle">
+                            Original Message
+                          </div>
+                          <div className="whitespace-pre-wrap leading-relaxed text-ink-muted">{m.body_original}</div>
                         </div>
                       </div>
                     ) : (
-                      <div className="whitespace-pre-wrap text-slate-700">{m.body_original}</div>
+                      <div className="whitespace-pre-wrap leading-relaxed text-hull">{m.body_original}</div>
                     )}
                     {m.attachments && m.attachments.length > 0 && (
-                      <div className="mt-2 flex flex-wrap gap-2">
+                      <div className="mt-2.5 flex flex-wrap gap-2">
                         {m.attachments.map((a, i) => (
                           <span
                             key={i}
-                            className="inline-flex items-center rounded-md bg-white px-2 py-1 font-mono text-[11px] text-slate-700 ring-1 ring-slate-200"
+                            className="inline-flex items-center gap-1.5 rounded-sm border border-rule bg-paper px-2 py-1 font-mono text-[11px] text-hull"
                           >
-                            📎 {a.filename}
+                            <Paperclip className="h-3 w-3 text-ink-subtle" strokeWidth={1.75} />
+                            {a.filename}
                           </span>
                         ))}
                       </div>

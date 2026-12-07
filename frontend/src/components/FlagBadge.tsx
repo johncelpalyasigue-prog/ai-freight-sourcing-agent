@@ -7,44 +7,46 @@ interface FlagBadgeProps {
 }
 
 const FLAG_STYLES: Record<string, string> = {
-  green: "bg-emerald-50 text-emerald-700 border-emerald-200",
-  yes: "bg-emerald-50 text-emerald-700 border-emerald-200",
-  yellow: "bg-amber-50 text-amber-800 border-amber-200",
-  paid: "bg-amber-50 text-amber-800 border-amber-200",
-  partial: "bg-amber-50 text-amber-800 border-amber-200",
-  negotiable: "bg-amber-50 text-amber-800 border-amber-200",
-  red: "bg-rose-50 text-rose-700 border-rose-200",
-  no: "bg-rose-50 text-rose-700 border-rose-200",
-  missing: "bg-slate-100 text-slate-500 border-slate-200",
-  unknown: "bg-slate-100 text-slate-500 border-slate-200",
+  green: "bg-[#ECF7F1] text-[#157347] border-[#B7DFC9]",
+  yes: "bg-[#ECF7F1] text-[#157347] border-[#B7DFC9]",
+  yellow: "bg-[#FEF8E8] text-[#9A5B13] border-[#F0D48A]",
+  paid: "bg-[#FEF8E8] text-[#9A5B13] border-[#F0D48A]",
+  partial: "bg-[#FEF8E8] text-[#9A5B13] border-[#F0D48A]",
+  negotiable: "bg-[#FEF8E8] text-[#9A5B13] border-[#F0D48A]",
+  red: "bg-[#FEF2F2] text-[#B42318] border-[#F5B8B4]",
+  no: "bg-[#FEF2F2] text-[#B42318] border-[#F5B8B4]",
+  optional: "bg-recessed text-ink-muted border-rule",
+  missing: "bg-recessed text-ink-subtle border-rule",
+  unknown: "bg-recessed text-ink-subtle border-rule",
 };
 
 const DOT_STYLES: Record<string, string> = {
-  green: "bg-emerald-500",
-  yes: "bg-emerald-500",
-  yellow: "bg-amber-500",
-  paid: "bg-amber-500",
-  partial: "bg-amber-500",
-  negotiable: "bg-amber-500",
-  red: "bg-rose-500",
-  no: "bg-rose-500",
-  missing: "bg-slate-400",
-  unknown: "bg-slate-400",
+  green: "bg-[#157347]",
+  yes: "bg-[#157347]",
+  yellow: "bg-[#B7791F]",
+  paid: "bg-[#B7791F]",
+  partial: "bg-[#B7791F]",
+  negotiable: "bg-[#B7791F]",
+  red: "bg-[#B42318]",
+  no: "bg-[#B42318]",
+  optional: "bg-ink-subtle",
+  missing: "bg-ink-subtle",
+  unknown: "bg-ink-subtle",
 };
 
 export const FlagBadge: React.FC<FlagBadgeProps> = ({ flag = "unknown", label, size = "sm" }) => {
   const key = (flag || "unknown").toLowerCase();
   const style = FLAG_STYLES[key] || FLAG_STYLES.unknown;
   const dot = DOT_STYLES[key] || DOT_STYLES.unknown;
-  const display = label ?? (key === "unknown" || key === "missing" ? "Pending" : key.toUpperCase());
+  const display = label ?? (key === "unknown" || key === "missing" ? "PENDING" : key.toUpperCase());
 
   return (
     <span
-      className={`inline-flex items-center gap-1.5 rounded-full border font-medium ${style} ${
-        size === "sm" ? "px-2 py-0.5 text-[11px]" : "px-2.5 py-1 text-xs"
+      className={`inline-flex items-center gap-1.5 rounded-sm border font-mono font-medium tracking-tight ${style} ${
+        size === "sm" ? "px-1.5 py-0.5 text-[10px]" : "px-2 py-0.5 text-[11px]"
       }`}
     >
-      <span className={`h-1.5 w-1.5 rounded-full ${dot}`} />
+      <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${dot}`} />
       {display}
     </span>
   );
@@ -52,21 +54,23 @@ export const FlagBadge: React.FC<FlagBadgeProps> = ({ flag = "unknown", label, s
 
 export const StateBadge: React.FC<{ state: string }> = ({ state }) => {
   const map: Record<string, { label: string; cls: string }> = {
-    DISCOVERED: { label: "Discovered", cls: "bg-slate-100 text-slate-700 border-slate-200" },
-    CONTACT_EXTRACTED: { label: "Contact Ready", cls: "bg-sky-50 text-sky-700 border-sky-200" },
-    OUTREACH_QUEUED: { label: "Queued", cls: "bg-indigo-50 text-indigo-700 border-indigo-200" },
-    ASSISTED_READY: { label: "Assisted (WA/WX)", cls: "bg-purple-50 text-purple-700 border-purple-200" },
-    INITIAL_SENT: { label: "Inquiry Sent", cls: "bg-blue-50 text-blue-700 border-blue-200" },
-    PARTIAL_QUOTE_FOLLOWUP: { label: "Following Up", cls: "bg-amber-50 text-amber-800 border-amber-200" },
-    REQUESTING_WAREHOUSE_DETAILS: { label: "Step 4: Warehouses", cls: "bg-cyan-50 text-cyan-800 border-cyan-200" },
-    COMPLETE_QUALIFIED: { label: "Qualified", cls: "bg-emerald-50 text-emerald-700 border-emerald-200" },
-    COMPLETE_FLAGGED: { label: "Complete (Flagged)", cls: "bg-amber-50 text-amber-800 border-amber-300" },
-    UNRESPONSIVE: { label: "Unresponsive", cls: "bg-slate-200 text-slate-600 border-slate-300" },
-    DISQUALIFIED_HARD: { label: "Disqualified", cls: "bg-rose-50 text-rose-700 border-rose-200" },
+    DISCOVERED: { label: "DISCOVERED", cls: "bg-recessed text-ink-muted border-rule" },
+    CONTACT_EXTRACTED: { label: "CONTACT READY", cls: "bg-recessed text-hull border-[#C8C8C0]" },
+    OUTREACH_QUEUED: { label: "QUEUED", cls: "bg-harbor-tint text-harbor border-harbor-border" },
+    ASSISTED_READY: { label: "ASSISTED", cls: "bg-recessed text-hull border-[#C8C8C0]" },
+    INITIAL_SENT: { label: "INQUIRY SENT", cls: "bg-harbor-tint text-harbor border-harbor-border" },
+    PARTIAL_QUOTE_FOLLOWUP: { label: "FOLLOWING UP", cls: "bg-[#FEF8E8] text-[#9A5B13] border-[#F0D48A]" },
+    REQUESTING_WAREHOUSE_DETAILS: { label: "STEP 4 · WH", cls: "bg-harbor-tint text-harbor border-harbor-border" },
+    COMPLETE_QUALIFIED: { label: "QUALIFIED", cls: "bg-[#ECF7F1] text-[#157347] border-[#B7DFC9]" },
+    COMPLETE_FLAGGED: { label: "COMPLETE · FLAGGED", cls: "bg-[#FEF8E8] text-[#9A5B13] border-[#F0D48A]" },
+    UNRESPONSIVE: { label: "UNRESPONSIVE", cls: "bg-recessed text-ink-subtle border-rule" },
+    DISQUALIFIED_HARD: { label: "DISQUALIFIED", cls: "bg-[#FEF2F2] text-[#B42318] border-[#F5B8B4]" },
   };
-  const item = map[state] || { label: state, cls: "bg-slate-100 text-slate-700 border-slate-200" };
+  const item = map[state] || { label: state, cls: "bg-recessed text-ink-muted border-rule" };
   return (
-    <span className={`inline-flex items-center rounded-md border px-2 py-0.5 text-[11px] font-semibold ${item.cls}`}>
+    <span
+      className={`inline-flex items-center rounded-sm border px-1.5 py-0.5 font-mono text-[10px] font-semibold tracking-wide ${item.cls}`}
+    >
       {item.label}
     </span>
   );
