@@ -31,7 +31,9 @@ DEFAULT_VERIFIED_GROUPS = [
 
 ROTATING_PH_QUERY_PAIRS: list[tuple[str, str]] = [
     ("Guangzhou to Manila air cargo door to door", "China to Manila LCL DDP sea freight"),
+    ("PHP/CBM China Philippines door to door", "Guangzhou Supply Chain Philippines DDP"),
     ("Yiwu to Manila cargo forwarder DDP", "China to Philippines consolidation warehouse LCL"),
+    ("China-Philippines DDP 国际", "中国到菲律宾 双清 专线"),
     ("Shenzhen to Manila air freight DDP", "Guangzhou to Philippines sea cargo door to door"),
     ("China to Philippines air cargo per kg", "China to Manila sea freight per CBM"),
 ]
@@ -50,10 +52,11 @@ CN_PHONE_RE = re.compile(r"\+?86[\s\-]?1\d{2}[\s\-]?\d{4}[\s\-]?\d{4}")
 WECHAT_RE = re.compile(r"(?:wechat|wx|vx|微信)[:：\s]*([A-Za-z0-9_\-]{4,30})", re.IGNORECASE)
 
 FREIGHT_KEYWORDS = (
-    "cbm", "lcl", "fcl", "airfreight", "air freight", "air cargo", "sea cargo",
+    "cbm", "lcl", "fcl", "airfreight", "air freight", "air cargo", "sea cargo", "logistics",
+    "logistical", "supply chain", "consolidator", "php/cbm", "php/kg",
     "ddp", "door to door", "door-to-door", "forwarder", "freight", "guangzhou",
     "yiwu", "shenzhen", "manila", "china to ph", "china to philippines", "20ft", "40ft", "40hq",
-    "双清", "海运", "空运", "货代", "菲律宾", "散货",
+    "双清", "海运", "空运", "货代", "菲律宾", "散货", "国际", "供应链", "专线", "门到门", "清关", "披索", "立方",
 )
 
 CHECKPOINT_SIGNALS = (

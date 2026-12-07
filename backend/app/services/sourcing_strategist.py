@@ -35,14 +35,23 @@ _BANNED_QUERY_TERMS = (
     "usa", "united states", "canada", "uk", "europe", "india",
     "pakistan", "australia", "singapore", "malaysia", "thailand", "vietnam", "indonesia",
 )
-_PH_LANE_TERMS = ("philippines", "philippine", "manila", "ph", "cebu", "binondo", "pasay", "quezon", "divisoria")
-_FREIGHT_TERMS = ("air", "lcl", "sea", "cargo", "freight", "forwarder", "ddp", "shipping", "consolidat", "logistics")
+_PH_LANE_TERMS = (
+    "philippines", "philippine", "manila", "ph", "cebu", "binondo", "pasay", "quezon", "divisoria",
+    "菲律宾", "马尼拉", "宿务", "达沃",
+)
+_FREIGHT_TERMS = (
+    "air", "lcl", "sea", "cargo", "freight", "forwarder", "ddp", "shipping", "consolidat",
+    "logistics", "logistical", "supply chain", "php/cbm", "php/kg",
+    "双清", "海运", "空运", "货代", "物流", "供应链", "国际", "专线", "门到门",
+)
 
 FALLBACK_FB_QUERIES = [
     "Guangzhou to Manila air cargo door to door",
+    "PHP/CBM China Philippines door to door",
+    "Guangzhou Supply Chain Philippines DDP",
+    "China-Philippines DDP 国际",
     "China to Manila LCL DDP sea freight",
     "Yiwu to Manila cargo forwarder DDP",
-    "China to Philippines consolidation warehouse LCL",
     "Shenzhen to Manila air freight DDP",
     "China to Philippines air cargo per kg",
 ]
@@ -77,14 +86,19 @@ def _extract_json_obj(raw: str) -> dict[str, Any]:
 def validate_ai_search_query(query: str, channel: str = "facebook") -> bool:
     """Hard deterministic guardrail on AI-proposed search queries."""
     q = re.sub(r"\s+", " ", (query or "").strip())
-    if len(q) < 10 or len(q) > 75:
+    min_len = 6 if re.search(r"[\u4e00-\u9fff]", q) else 10
+    if len(q) < min_len or len(q) > 75:
         return False
     low = f" {q.lower()} "
     if any(bad in low for bad in _BANNED_QUERY_TERMS):
         return False
     if re.search(r"\bhc\b", q, re.I):
         return False
-    if not any(re.search(rf"\b{re.escape(ph)}\b", q, re.I) for ph in _PH_LANE_TERMS):
+    has_ph = any(
+        (ph in q) if re.search(r"[\u4e00-\u9fff]", ph) else bool(re.search(rf"\b{re.escape(ph)}\b", q, re.I))
+        for ph in _PH_LANE_TERMS
+    )
+    if not has_ph:
         return False
     if not any(fr in q.lower() for fr in _FREIGHT_TERMS):
         return False
@@ -163,7 +177,13 @@ async def propose_search_queries(
         "- NEVER include FCL, 20ft, 40ft, 40HQ, container, LED, lighting, inspection, HC, or any non-PH country.\n"
         "- Keep each query short (4-8 words), natural like what freight forwarders post on "
         f"{'Alibaba.com' if channel == 'alibaba' else 'Facebook Groups & Pages'}.\n"
-        "- Do NOT repeat any recently used query."
+        + (
+            "- On Facebook, high-value direct Chinese Guangzhou/Shenzhen forwarders often name pages with bilingual/Chinese patterns like "
+            "'China-Philippines DDP 国际', 'Guangzhou Supply Chain', '供应链', 'PHP/CBM', '中国到菲律宾双清专线', or 'Global Logistical' — include those styles when diversifying!\n"
+            if channel == "facebook"
+            else ""
+        )
+        + "- Do NOT repeat any recently used query."
     )
     user_prompt = (
         f"Channel: {channel}\n"
@@ -306,7 +326,7 @@ async def rank_uncontacted_leads(
         "You are a China-to-Philippines freight procurement judge.\n"
         "Rank the candidate forwarders from BEST to WORST for sending a scarce cold inquiry "
         "(cargo: unbranded lighting fixtures, China -> Baesa Quezon City PH, DDP Airfreight + LCL Sea).\n"
-        "Prefer: (1) explicit China->PH/Manila DDP lane, (2) Air + LCL capability, (3) Alibaba Verified/Trade Assurance/multi-year trust OR established PH consolidator, (4) real company name (demote generic/personal/non-PH/product-seller names).\n"
+        "Prefer: (1) explicit China->PH/Manila DDP lane, (2) Air + LCL capability, (3) Alibaba Verified/Trade Assurance/multi-year trust OR direct Chinese Guangzhou/Shenzhen lines on Facebook (names containing 'Supply Chain', '国际', '供应链', 'PHP/CBM', 'China-Philippines DDP', 'Logistical' are HIGH-VALUE direct lines, NOT junk!), (4) real company name (demote generic/personal/non-PH/product-seller names).\n"
         "Return ONLY valid JSON: {\"ranked_ids\": [id1, id2, ...], \"top_reason\": \"1 short plain sentence explaining #1 pick\"}"
     )
     try:

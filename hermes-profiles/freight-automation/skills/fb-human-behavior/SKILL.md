@@ -17,4 +17,5 @@ Shared via `scripts/fb_human.py` + `scripts/fb_safety.py` (`0` LLM tokens) acros
 ## Hard Safety Gates (`fb_safety.py`)
 - **Strict ID Allowlist:** Watcher ONLY opens threads with saved `fb_thread_id`/`fb_page_id` (or exact full contacted company name) — NEVER fuzzy-match personal friends.
 - **Pre-Send Verification:** Close floating mini-chats (`close_floating_chat_popups`), verify URL `/messages/t/` + `div[role="main"]` chat header matches target company (`verify_messenger_recipient`), block Home Feed DOM (`Create story`), and run `validate_outbound_reply`.
+- **Direct CN-Line FB Page Recognition:** High-value direct Guangzhou/Shenzhen forwarders on FB often use Chinese/bilingual names (`国际`, `供应链`, `Supply Chain`, `Logistical`, `China-Philippines DDP`, `PHP/CBM` ads — e.g. `广州泽优国际xuying`, `酷特国际`, `KAISU Global Logistical`). Treat as prime leads (NOT junk!), while keeping outbound messages strictly English.
 - **Hands-Off Chrome & Dry-Run:** Keep Chrome `:9222` dedicated to the bot; run 1 supervised `--dry-run` after any DOM edit; `data/fb_browser.lock` prevents collisions; checkpoint → **24h pause** (never bypass).

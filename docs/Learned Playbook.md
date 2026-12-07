@@ -27,6 +27,7 @@ Back to [[How It Works]] · Related: [[Discovery & Outreach Workflow]] · [[Sess
 - If a forwarder asks about our identity or nationality, clearly state we are a Philippine-based buyer/importer in Quezon City, Metro Manila (our supplier is in China).
 
 - If a forwarder asks how many cubic meters (CBM), total volume, or weight, clarify there is no specific CBM yet because it depends on the type and size of lighting fixtures per order, then ask for their standard rate per CBM.
+- Direct Chinese Guangzhou/Shenzhen forwarders on Facebook often use Chinese/bilingual page names (`国际`, `供应链`, `Supply Chain`, `Logistical`, `China-Philippines DDP`, `PHP/CBM` — e.g., `广州泽优国际xuying`, `China-Philippines DDP 酷特国际`, `Kute - Guangzhou Supply Chain`, `KAISU Global Logistical`). Prioritize them as direct-line leads (often ₱6,500–₱6,700/CBM or ₱350/kg), while still replying strictly in English (zero Chinese outbound).
 
 ## Custom Blocked Groups / Keywords (Human-Approved)
 - payment assistance

@@ -13,16 +13,17 @@ from datetime import datetime
 from typing import Any
 
 FREIGHT_CORE_WORDS = (
-    "freight", "cargo", "logistics", "forwarder", "forwarding", "shipping",
-    "airfreight", "air freight", "air cargo", "sea cargo", "sea freight",
-    "cbm", "lcl", "fcl", "ddp", "door to door", "door-to-door", "warehouse",
-    "import", "customs", "container", "shipment", "货代", "海运", "空运", "物流", "双清",
+    "freight", "cargo", "logistics", "logistical", "supply chain", "consolidator",
+    "forwarder", "forwarding", "shipping", "airfreight", "air freight", "air cargo",
+    "sea cargo", "sea freight", "cbm", "lcl", "fcl", "ddp", "door to door", "door-to-door",
+    "warehouse", "import", "customs", "container", "shipment", "php/cbm", "php/kg",
+    "货代", "海运", "空运", "物流", "双清", "国际", "供应链", "专线", "门到门", "清关", "披索", "立方",
 )
 
 CHINA_PH_LANE_WORDS = (
-    "china", "philippines", "manila", "cebu", "davao", "visayas", "luzon", "mindanao",
+    "china", "philippines", "manila", "cebu", "davao", "cagayan", "visayas", "luzon", "mindanao",
     "guangzhou", "shenzhen", "yiwu", "foshan", "shanghai", "hong kong", "ph", "pinas",
-    "中国", "菲律宾", "马尼拉", "广州", "深圳", "义乌",
+    "中国", "菲律宾", "马尼拉", "宿务", "达沃", "卡加延", "广州", "深圳", "义乌",
 )
 
 NON_FREIGHT_RED_FLAGS = (

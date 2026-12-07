@@ -13,10 +13,14 @@ from app.services.sourcing_strategist import (
 
 
 def test_validate_ai_search_query_guardrails():
-    # Valid China -> PH Air/LCL queries
+    # Valid China -> PH Air/LCL queries (including Chinese direct-line Facebook patterns!)
     assert validate_ai_search_query("Guangzhou to Manila air cargo door to door", "facebook") is True
     assert validate_ai_search_query("Shenzhen to Philippines LCL DDP sea freight", "alibaba") is True
     assert validate_ai_search_query("Yiwu to Binondo cargo forwarder DDP", "facebook") is True
+    assert validate_ai_search_query("China-Philippines DDP 国际", "facebook") is True
+    assert validate_ai_search_query("中国到菲律宾 双清 专线", "facebook") is True
+    assert validate_ai_search_query("Guangzhou Supply Chain Philippines DDP", "facebook") is True
+    assert validate_ai_search_query("PHP/CBM China Philippines door to door", "facebook") is True
 
     # Must reject FCL, LED/lighting, HC, inspection, off-country, non-PH
     assert validate_ai_search_query("China to Philippines 40ft FCL container freight", "facebook") is False
