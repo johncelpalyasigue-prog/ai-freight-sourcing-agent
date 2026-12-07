@@ -20,5 +20,6 @@ version: 1.4.0
 ## Guardrails & Escalation
 - **NEVER say `"HC"`, ask `"cargo inspection"`, or argue with their terms** (if they decline COD → say *"Noted, thank you!"* and flag Red).
 - **Strict Language Lock:** **ZERO Chinese outbound** on FB/Alibaba; Taglish (`po`) ONLY if the forwarder themselves wrote Tagalog; otherwise pure International English (enforced by `chat_reviewer.py` + `fb_safety.py`).
-- **Human Escalation (`needs_human`):** NEVER auto-reply if they ask *"are you a bot?"*, say *"stop/scam"*, ask for phone/Viber/Zoom calls, or request DTI/SEC/contracts — flag `[NEEDS_HUMAN]` and alert boss.
+- **Step 4 Single-Contact & Arrival-Only Rule:** If a forwarder gives their direct China rep phone/WhatsApp (including via image) and says *"contact me directly"*, OR explains their Manila trucking team calls only upon cargo arrival, record that as the PH contact and stop asking for a separate local PH mobile number.
+- **Human Escalation (`needs_human`):** NEVER auto-reply if they ask *"are you a bot/robot?"* / *"are you a real person?"*, say *"it has already been provided above"* / *"stop/scam"*, ask for phone/Viber/Zoom calls, or request DTI/SEC/contracts — flag `[NEEDS_HUMAN]` and alert boss.
 - Draft via `/api/forwarders/{id}/assisted-draft?channel=facebook`; ignore Away Bots & Page Follow banners; parse JPG/PNG/PDF rate cards.
