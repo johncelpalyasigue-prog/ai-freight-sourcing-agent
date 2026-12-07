@@ -479,7 +479,10 @@ Return ONLY valid JSON with this exact schema:
 Rules:
 - Only populate fields actually mentioned in the new message or attachments (leave unmentioned fields null or "unknown").
 - Do NOT set hard_disqualify=true just because they decline COD or charge for inspection/fragile tape. Set hard_disqualify=true ONLY if they explicitly cannot ship China-to-Philippines DDP or explicitly refuse lighting fixtures.
-- Preserve exact addresses and phone numbers verbatim."""
+- Preserve exact addresses and phone numbers verbatim.
+- If the rep says to contact them directly for Philippines delivery (e.g. "contact me directly", "you can have Baesa contact me", "same contact"), populate BOTH china_contact_person/china_contact_number AND ph_contact_person/ph_contact_number using the rep's name and phone number (including from prior quote or image OCR).
+- If the forwarder explicitly states they do not give a separate local PH driver/agent phone number before shipment (e.g. "trucking company will contact you after goods arrive", "local colleague calls upon delivery"), set ph_contact_person to "Local delivery team (assigned on arrival)" and ph_contact_number to their china_contact_number (or "Provided upon arrival") so we stop asking.
+- Never put the buyer's destination address ("Baesa, Quezon City, Metro Manila 1106") into ph_warehouse_address; use their own PH hub address or "Direct DDP door delivery"."""
     if extra_extraction_rules:
         extra_lines = "\n".join(f"- {r.strip()}" for r in extra_extraction_rules if r and r.strip())
         if extra_lines:
@@ -702,6 +705,8 @@ async def generate_unique_reply_with_meta(
                     f"{intl_en_guard}"
                     f"{alibaba_b2b_block}"
                     "- NEVER argue or reject their terms — if they decline COD or state payment rules, simply say 'Noted on your payment terms, thank you!' and move to the next question.\n"
+                    "- If they REFUSE or DEFLECT a detail ('cannot provide before shipping', 'ask Yuki'), NEVER drop it and NEVER re-ask it the same way: give ONE short reason we need it, offer an easier alternative (name only, their colleague's direct contact, or a small 1-2 CBM pilot shipment first), then ask a different easy question so the conversation stays alive. Keep persuading — getting the answer is our job.\n"
+                    "- NEVER claim our cargo is ready, never agree to booking/reserving a shipment, and never promise photos, packing lists, weights or dimensions — we only collect rates and contact details.\n"
                     "- NEVER say we are Chinese or located in China (we are a Philippine buyer in Quezon City).\n"
                     "- NEVER repeat or write the letters 'HC' anywhere in your reply (even if the forwarder wrote 'HC' — just say 'our warehouse in Baesa, Quezon City').\n"
                     "- NEVER invent or agree to payment days, deposits, or pricing terms not stated in OUR FACTS.\n"

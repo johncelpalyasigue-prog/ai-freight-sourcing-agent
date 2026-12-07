@@ -101,6 +101,31 @@ def is_alibaba_smart_assistant(text: str) -> bool:
     return any(cue in low for cue in _ALIBABA_AI_BOT_CUES)
 
 
+def strip_alibaba_sender_only_lines(lines: list[str], sender_hints: list[str] | None = None) -> list[str]:
+    """
+    Strips the leading Alibaba rep display name from a supplier bubble (e.g. 'June Li')
+    even when the bubble contains ONLY an emoji <img> or image attachment (1-line innerText).
+    Prevents emoji-only bubbles from being misread as the supplier typing their own name.
+    """
+    cleaned = [
+        ln.strip()
+        for ln in (lines or [])
+        if ln and ln.strip()
+        and not (len(ln.strip()) == 1 and re.match(r"^[A-Za-z]$", ln.strip()))
+        and not re.match(r"^\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}$", ln.strip())
+        and not re.match(r"^(?:unread|read|reply|translate|user recalled a message\.?)$", ln.strip(), re.I)
+    ]
+    if not cleaned:
+        return []
+    hint_set = {h.strip().lower() for h in (sender_hints or []) if h and len(h.strip()) >= 2}
+    first = cleaned[0]
+    if len(cleaned) >= 2 and len(first) <= 36 and not re.search(r"[?.!,:]", first):
+        return cleaned[1:]
+    if len(cleaned) == 1 and first.lower() in hint_set:
+        return []
+    return cleaned
+
+
 def is_colleague_handoff(inbound_text: str, system_banner_text: str = "") -> bool:
     """
     Detects when an Alibaba rep transferred/handed off the buyer to a colleague
@@ -496,9 +521,20 @@ def run_watcher(cdp_url: str, api_base: str, max_replies: int, live: bool) -> di
                 human_idle(page, 1.8, 2.8)
 
                 # Extract Alibaba message bubbles + supplier media attachments sorted visually top->bottom
-                extracted = page.evaluate("""() => {
+                sender_hints = [
+                    s.strip()
+                    for s in ([item.get("data_name") or ""] + list(item.get("lines") or [])[:2])
+                    if isinstance(s, str) and 2 <= len(s.strip()) <= 40
+                ]
+                extracted = page.evaluate("""(senderHints) => {
                   const pane = document.querySelector('.message-container, [class*="message-list"], [class*="chat-content"], main') || document.body;
                   const wrappers = Array.from(pane.querySelectorAll('.message-item-wrapper'));
+                  const hintSet = new Set((senderHints || []).map(s => String(s || '').trim().toLowerCase()).filter(Boolean));
+                  // Also collect the active rep name shown in the top chat header
+                  for (const hdr of document.querySelectorAll('[class*="session-header"] [class*="name"], [class*="chat-header"] [class*="name"], [class*="header-title"], [class*="contact-name"]')) {
+                    const ht = (hdr.innerText || '').trim();
+                    if (ht && ht.length >= 2 && ht.length <= 40) hintSet.add(ht.toLowerCase());
+                  }
                   const items = [];
                   const media = [];
                   const systemNotices = [];
@@ -516,37 +552,49 @@ def run_watcher(cdp_url: str, api_base: str, max_replies: int, live: bool) -> di
                     if (r.height <= 0 || r.width <= 0) continue;
 
                     // Collect supplier rate-card images or PDF/Excel links from left bubbles
+                    let hasEmojiImg = false;
+                    let hasLargeMedia = false;
                     if (isLeft) {
                       for (const img of w.querySelectorAll('img')) {
                         const src = img.currentSrc || img.src || '';
+                        const alt = (img.alt || '').trim();
                         const nw = img.naturalWidth || img.getBoundingClientRect().width || 0;
                         const nh = img.naturalHeight || img.getBoundingClientRect().height || 0;
                         if (src && nw >= 140 && nh >= 100 && !src.includes('avatar') && !src.includes('emoji')) {
                           media.push({ url: src, ctype: 'image/jpeg', top: r.top });
+                          hasLargeMedia = true;
+                        } else if ((src.includes('emoji') || (nw > 0 && nw <= 64 && nh > 0 && nh <= 64 && !src.includes('avatar'))) && !alt.includes('avatar')) {
+                          hasEmojiImg = true;
                         }
                       }
                       for (const a of w.querySelectorAll('a[href]')) {
                         const href = a.href || '';
                         if (/\\.(?:pdf|xlsx?|csv)(?:\\?|$)/i.test(href)) {
                           media.push({ url: href, ctype: 'application/octet-stream', top: r.top });
+                          hasLargeMedia = true;
                         }
                       }
                     }
 
                     const raw = (w.innerText || '').trim();
-                    if (!raw || raw.length < 2) continue;
                     const cleanedLines = raw.split('\\n').map(s => s.trim()).filter(s => {
                       if (!s) return false;
                       if (s.length === 1 && /^[A-Za-z]$/.test(s)) return false;
                       if (/^\\d{4}-\\d{2}-\\d{2}\\s+\\d{2}:\\d{2}$/.test(s)) return false;
-                      if (/^(?:unread|read|reply|translate)$/i.test(s)) return false;
+                      if (/^(?:unread|read|reply|translate|user recalled a message\\.?)$/i.test(s)) return false;
                       return true;
                     });
                     let bodyLines = cleanedLines;
                     if (isLeft && cleanedLines.length >= 2 && cleanedLines[0].length <= 36 && !/[?.!,:]/.test(cleanedLines[0])) {
                       bodyLines = cleanedLines.slice(1);
+                    } else if (isLeft && cleanedLines.length === 1 && (hintSet.has(cleanedLines[0].toLowerCase()) || hasEmojiImg || hasLargeMedia)) {
+                      // 1-line left bubble whose only text is the rep display name (emoji-only or image-only message!)
+                      bodyLines = [];
                     }
-                    const text = bodyLines.join(' ').trim();
+                    let text = bodyLines.join(' ').trim();
+                    if (!text && isLeft && hasEmojiImg && !hasLargeMedia) {
+                      text = '😊';
+                    }
                     if (!text) continue;
                     items.push({ top: r.top, text, is_ours: isRight });
                   }
@@ -560,7 +608,7 @@ def run_watcher(cdp_url: str, api_base: str, max_replies: int, live: bool) -> di
                     last_text: last ? last.text : '',
                     last_is_ours: last ? last.is_ours : true,
                   };
-                }""") or {}
+                }""", sender_hints) or {}
 
                 # Check for unseen rate-card image/PDF attachment even if text was short
                 att = _download_latest_rate_attachment(ctx, extracted.get("media") or [], seen_hashes)

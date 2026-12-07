@@ -138,3 +138,51 @@ def test_alibaba_colleague_handoff_retires_explicit_text_even_without_sibling():
     )
     assert retire4 is True
     assert reason4 == "banner_handoff_with_sibling"
+
+
+def test_june_li_already_provided_and_sender_only_emoji_bubble():
+    from alibaba_watcher import strip_alibaba_sender_only_lines
+    from app.models import Forwarder, Quote
+    from app.services.state_machine import _normalize_single_contact_and_arrival_fallback, compute_quote_score_and_flags
+
+    # "It has already been provided above" immediately triggers human escalation
+    assert detect_needs_human_escalation("It has already been provided above") == "already_provided_frustration"
+
+    # 1-line sender-only bubble (from emoji-only 😊 or image-only message) MUST strip to empty
+    assert strip_alibaba_sender_only_lines(["June Li"], sender_hints=["June Li", "Zjarun Logistics"]) == []
+    assert strip_alibaba_sender_only_lines(["June Li", "User recalled a message."], sender_hints=["June Li"]) == []
+    assert strip_alibaba_sender_only_lines(["June Li", "You can have Baesa contact me directly"], sender_hints=["June Li"]) == [
+        "You can have Baesa contact me directly"
+    ]
+
+    # Single point of contact ("You can have Baesa contact me directly") copies CN contact to PH contact + WA
+    fwd = Forwarder(company_name="Zjarun Logistics Technology Co., Ltd.")
+    q = Quote(
+        lcl_rate_per_cbm="136.9",
+        lcl_currency="USD",
+        lcl_pro_rata_status="yes",
+        ddp_to_hc_status="yes",
+        china_warehouse_address="Shenzhen and Guangzhou, China",
+        china_contact_person="June Li",
+        china_contact_number="+86 193 7698 2157",
+        ph_warehouse_address="Direct DDP delivery",
+    )
+    _normalize_single_contact_and_arrival_fallback(q, fwd, "You can have Baesa contact me directly")
+    assert q.ph_contact_person == "June Li"
+    assert q.ph_contact_number == "+86 193 7698 2157"
+    assert fwd.whatsapp_number == "+86 193 7698 2157"
+    _, flags, _, missing_s2 = compute_quote_score_and_flags(q)
+    assert missing_s2 == []
+    assert flags["warehouses"] == "green"
+
+    # Arrival-only local delivery contact fills PH contact so Step 4 stops nagging
+    fwd2 = Forwarder(company_name="Shenzhen Yucheng International Transport Co., Ltd")
+    q2 = Quote(
+        china_warehouse_address="Shenzhen",
+        ph_warehouse_address="Manila Hub",
+    )
+    _normalize_single_contact_and_arrival_fallback(
+        q2, fwd2, "The trucking company will contact you only after the goods arrive in Manila."
+    )
+    assert q2.ph_contact_person == "Local delivery team (assigned on arrival)"
+    assert q2.ph_contact_number == "Provided upon arrival"

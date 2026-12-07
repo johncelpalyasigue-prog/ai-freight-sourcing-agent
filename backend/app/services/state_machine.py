@@ -294,6 +294,57 @@ def _apply_quote_updates(quote: Quote, updates: dict[str, Any]) -> None:
             setattr(quote, key, str(val))
 
 
+_SINGLE_CONTACT_RE = re.compile(
+    r"\b(?:"
+    r"contact me directly|reach me directly|call me directly|have [a-z0-9\s]{1,20} contact me|"
+    r"same contact|i handle both|already (?:been )?provided|already sent (?:it |that )?above"
+    r")\b",
+    re.IGNORECASE,
+)
+_ARRIVAL_CONTACT_RE = re.compile(
+    r"\b(?:"
+    r"trucking company will contact you|calls? only during delivery|"
+    r"someone from our side will contact you|"
+    r"(?:local\s+)?(?:team|agent|driver|colleague|staff|warehouse)\s+will\s+(?:contact|call)\s+you\s+(?:once|after|when)"
+    r")\b",
+    re.IGNORECASE,
+)
+
+
+def _normalize_single_contact_and_arrival_fallback(
+    quote: Quote,
+    forwarder: Forwarder,
+    reply_text: str,
+) -> None:
+    """
+    Prevents infinite Step-4 loops on Alibaba/FB when a direct China forwarder:
+    1. Shares their number (text or Vision OCR image) and says 'contact me directly', or
+    2. States their local PH trucking team only contacts the buyer once goods arrive in Manila.
+    Also syncs extracted china_contact_number into forwarder.whatsapp_number if empty.
+    """
+    if quote.china_contact_number and not (forwarder.whatsapp_number or "").strip():
+        forwarder.whatsapp_number = quote.china_contact_number.strip()
+
+    txt = (reply_text or "").strip()
+    if not txt:
+        return
+
+    rep_phone = (quote.china_contact_number or forwarder.whatsapp_number or "").strip()
+    rep_name = (quote.china_contact_person or "").strip()
+
+    if _SINGLE_CONTACT_RE.search(txt) and (rep_phone or rep_name):
+        if not (quote.ph_contact_person or "").strip():
+            quote.ph_contact_person = rep_name or forwarder.company_name
+        if not (quote.ph_contact_number or "").strip() and rep_phone:
+            quote.ph_contact_number = rep_phone
+
+    if _ARRIVAL_CONTACT_RE.search(txt):
+        if not (quote.ph_contact_person or "").strip():
+            quote.ph_contact_person = "Local delivery team (assigned on arrival)"
+        if not (quote.ph_contact_number or "").strip():
+            quote.ph_contact_number = rep_phone or "Provided upon arrival"
+
+
 def _stage1_has_meaningful_quote(quote: Quote) -> bool:
     """True if the forwarder has shared at least a rate (LCL or Air) or multiple Stage 1 operational details."""
     answered_core = 0
@@ -379,6 +430,7 @@ async def process_inbound_reply(
         forwarder.last_email_message_id = email_message_id
 
     _apply_quote_updates(quote, extraction.get("quote_updates") or {})
+    _normalize_single_contact_and_arrival_fallback(quote, forwarder, reply_text)
     if extraction.get("ai_summary_en"):
         quote.ai_summary_en = extraction["ai_summary_en"]
 

@@ -58,6 +58,14 @@ _ESCALATION_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     ("scam_or_angry", re.compile(r"\b(?:scam|scammer|report you|blocking you|wtf)\b", re.I)),
     ("call_or_external_meeting", re.compile(r"\b(?:call me|phone call|zoom call|google meet|video call|let's call)\b", re.I)),
     ("legal_or_docs_request", re.compile(r"\b(?:business permit|dti permit|sec registration|mayor'?s permit|sign (?:a )?contract|passport copy)\b", re.I)),
+    (
+        "already_provided_frustration",
+        re.compile(
+            r"\b(?:already (?:been )?provided|already sent (?:it |that )?(?:above|earlier|before)|"
+            r"already told you|already gave you|i already (?:sent|gave|shared|provided))\b",
+            re.I,
+        ),
+    ),
 ]
 
 _JUNK_NAME_CUES = (
@@ -237,6 +245,17 @@ _SELF_CARGO_SPECS_RE = re.compile(
 )
 
 
+_FALSE_COMMITMENT_RE = re.compile(
+    r"(?:"
+    r"\b(?:cargo|goods|shipment|items)\s+(?:is|are)\s+(?:now\s+)?ready\b"
+    r"|\b(?:proceed|go ahead)\s+with\s+(?:the\s+)?(?:booking|shipment|delivery|order)\b"
+    r"|\b(?:book|reserve|confirm)\s+(?:the\s+|a\s+|our\s+)?(?:shipment|booking|space|container|order)\b"
+    r"|\bwe\s+(?:will|are|can)\s+(?:book|reserve|ship|send\s+the\s+goods)\s+(?:now|today|tomorrow|it)?\b"
+    r")",
+    re.IGNORECASE,
+)
+
+
 def validate_outbound_reply(reply_text: str, company_name: str, latest_inbound: str = "") -> tuple[bool, str]:
     """
     FINAL PYTHON SANITY GATE before sending ANY Facebook Messenger / Alibaba reply:
@@ -278,6 +297,10 @@ def validate_outbound_reply(reply_text: str, company_name: str, latest_inbound: 
     # HARD LOCK: never disclose our own cargo specs — the agent only pulls rates.
     if _SELF_CARGO_SPECS_RE.search(txt):
         return False, "forbidden_cargo_spec_disclosure"
+
+    # HARD LOCK: never invent operational facts (cargo ready / booking / shipment commitment).
+    if _FALSE_COMMITMENT_RE.search(txt):
+        return False, "forbidden_shipping_commitment"
 
     return True, "ok"
 
