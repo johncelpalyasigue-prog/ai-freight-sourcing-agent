@@ -13,8 +13,29 @@ if hasattr(sys.stdout, "reconfigure"):
 if hasattr(sys.stderr, "reconfigure"):
     sys.stderr.reconfigure(encoding="utf-8", errors="replace")
 
-ROOT = Path(r"C:\FreightAgent")
-PY = str(ROOT / "backend" / ".venv" / "Scripts" / "python.exe")
+def _resolve_root() -> Path:
+    """Locate the Freight project folder across PCs without failing if C:\\FreightAgent is absent."""
+    cands: list[Path] = []
+    env = os.environ.get("FREIGHT_ROOT")
+    if env:
+        cands.append(Path(env))
+    cands += [
+        Path.cwd(),
+        Path.home() / "Desktop" / "Freight Forwarder Automation Agent",
+        Path(r"C:\FreightAgent"),
+    ]
+    for p in cands:
+        try:
+            if (p / "scripts" / "alibaba_watcher.py").exists():
+                return p
+        except OSError:
+            continue
+    return Path.cwd()
+
+
+ROOT = _resolve_root()
+_VENV_PY = ROOT / "backend" / ".venv" / "Scripts" / "python.exe"
+PY = str(_VENV_PY) if _VENV_PY.exists() else sys.executable
 API_BASE = os.environ.get("FREIGHT_API_BASE", "http://127.0.0.1:8000").rstrip("/")
 
 
