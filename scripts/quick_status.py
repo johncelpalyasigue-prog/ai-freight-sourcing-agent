@@ -33,8 +33,10 @@ def main() -> int:
     today = datetime.now().strftime("%Y-%m-%d")
     fb_st = _load_json(FB_STATE)
     ali_st = _load_json(ALI_STATE)
-    fb_dms_today = int((fb_st.get("daily_dms") or {}).get(today, 0))
-    ali_dms_today = int((ali_st.get("daily_sent") or {}).get(today, 0))
+    # Daily counters live in the bot state files, but they are NOT incremented by every
+    # send path (watcher replies / nudges bypass daily_dms) -> trust the messages table.
+    fb_dms_today = None
+    ali_dms_today = None
 
     conn = sqlite3.connect(DB_PATH)
     conn.row_factory = sqlite3.Row
@@ -80,8 +82,25 @@ def main() -> int:
             """,
             (today,),
         ).fetchall()
+        conn_sent = {
+            (r["channel"], r["d"]): r["n"]
+            for r in conn.execute(
+                """
+                SELECT channel, substr(created_at, 1, 10) AS d, COUNT(*) AS n
+                FROM messages
+                WHERE direction = 'outbound' AND status = 'sent' AND substr(created_at, 1, 10) = ?
+                GROUP BY channel, d
+                """,
+                (today,),
+            ).fetchall()
+        }
     finally:
         conn.close()
+
+    if fb_dms_today is None:
+        fb_dms_today = conn_sent.get(("facebook", today), 0)
+    if ali_dms_today is None:
+        ali_dms_today = conn_sent.get(("alibaba", today), 0)
 
     status_txt = "⏸️ Naka-PAUSE" if paused else "🟢 Tumatakbo (LIVE)"
     lines = [

@@ -656,6 +656,19 @@ def score_reply_text(
         score -= 12.0
         issues.append("repeated_no_batteries")
 
+    # 4b. Refused/deflected detail re-asked in the same way (robotic nagging — HONZA/Luna, Dec 07).
+    #     A refusal must be PIVOTED around (reason + alternative), never repeated verbatim-style.
+    _refused = any(k in inb_low for k in (
+        "cannot provide", "can not provide", "can't provide", "cannot share", "can't share",
+        "cannot be provided", "not possible to provide", "before shipping",
+    )) or any(k in inb_low for k in ("ask yuki", "ask our colleague", "my colleague will", "please ask"))
+    if _refused:
+        _asking = bool(re.search(r"\b(provide|share|send|what is|may kano)\b[^.?]{0,45}\b(number|contact|mobile|phone|details)\b", txt_low))
+        _asked_before = bool(re.search(r"\b(provide|share|send)\b[^.?]{0,45}\b(number|contact|mobile|phone)\b", prev_low))
+        if _asking and _asked_before:
+            score -= 18.0
+            issues.append("refused_field_reasked_same_way")
+
     # 5. Case-specific behavioral checks
     if case.case_id == "syn_alibaba_dims_identity":
         if not any(k in txt_low for k in ("philippine", "quezon", "manila", "ph")):

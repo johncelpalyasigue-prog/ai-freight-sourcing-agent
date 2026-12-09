@@ -237,7 +237,7 @@ _SELF_CARGO_SPECS_RE = re.compile(
     r"(?:"
     r"\b(?:our|we|approx(?:imately)?|roughly|around|about|each|per|total)\s+(?:have|use|run|are|is|ship)?\s*\d+(?:[.,]\d+)?(?:\s*[-–]\s*\d+(?:[.,]\d+)?)?\s*(?:kgs?|kilograms?|grams?|cms?|centimeters?|inches|inch|cbm|m3)\b"
     r"|\b\d+(?:[.,]\d+)?\s*(?:kgs?|kilograms?|cms?|centimeters?|inches|inch)\b"
-    r"|\b(?:send|share|provide|attach)\b[^.?]{0,45}\b(?:photos?|pictures?|pics?|weight specs?|packing list|carton details?|product link)\b"
+    r"|\b(?:send|share|provide|attach|forward|get)\b[^.?]{0,50}\b(?:photos?|pictures?|pics?|weight|dims?|dimensions?|packing\s+(?:list|details?)|carton\s+details?|product\s+link|specs?)\b"
     r"|\b(?:cartons?|boxes?|pieces?|items?|units?)\b[^.?]{0,25}\b(?:weigh|measure)\b"
     r"|\b(?:weighs?|measures?)\s+(?:about|around|approx\.?|approximately)?\s*\d"
     r")",
