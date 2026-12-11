@@ -281,6 +281,9 @@ class SettingsOut(BaseModel):
     search_provider: str
     search_api_key: str
     automation_paused: bool
+    fb_enabled: bool = True
+    alibaba_enabled: bool = True
+    channel_mode: str = "both"
     dry_run_mode: bool
     daily_email_limit: int
     max_followups: int
@@ -306,11 +309,19 @@ class SettingsUpdate(BaseModel):
     search_provider: str | None = None
     search_api_key: str | None = None
     automation_paused: bool | None = None
+    fb_enabled: bool | None = None
+    alibaba_enabled: bool | None = None
     dry_run_mode: bool | None = None
     daily_email_limit: int | None = None
     max_followups: int | None = None
     followup_delay_hours: int | None = None
     imap_poll_minutes: int | None = None
+
+
+class ChannelModeRequest(BaseModel):
+    mode: str | None = None  # both | fb_only | alibaba_only | paused
+    fb_enabled: bool | None = None
+    alibaba_enabled: bool | None = None
 
 
 class DashboardStatsOut(BaseModel):
@@ -319,6 +330,9 @@ class DashboardStatsOut(BaseModel):
     emails_sent_today: int
     daily_email_limit: int
     automation_paused: bool
+    fb_enabled: bool = True
+    alibaba_enabled: bool = True
+    channel_mode: str = "both"
     dry_run_mode: bool
     avg_compliance_score: float
     complete_count: int

@@ -17,9 +17,14 @@ Back to [[How It Works]]
 ## 1. Starting the Application & Dedicated Browsers
 
 1. Open the project folder `Freight Forwarder Automation Agent`.
-2. Double-click **`start.bat`** (or **`start_autopilot.bat`** for backend + Chrome + Hermes gateway together) — starts FastAPI + React UI on **`http://127.0.0.1:8000`** (`data/freight_agent.db`).
-3. **Dedicated Facebook Chrome (`:9222`):** Double-click **`launch_fb_browser.bat`** → opens isolated profile `C:\SBAutomation\FreightFB` (keep hands-off while FB crons are active; ideal to use a dedicated work FB account).
-4. **Dedicated Alibaba Chrome (`:9223`):** Double-click **`launch_alibaba_browser.bat`** → opens isolated profile `C:\SBAutomation\FreightAlibaba` (runs concurrently with Facebook with zero lock collisions).
+2. Choose your launch mode:
+   - **Both FB + Alibaba:** Double-click **`start_autopilot.bat`** (or **`start_other_pc.bat`** on another PC).
+   - **Facebook Agent ONLY (`:9222`):** Double-click **`start_fb_only.bat`** (or run `start_autopilot.bat fb`). Skips Alibaba Chrome (`:9223`) and pauses Alibaba jobs & watchdog checks.
+   - **Alibaba Agent ONLY (`:9223`):** Double-click **`start_alibaba_only.bat`** (or run `start_autopilot.bat alibaba`). Skips Facebook Chrome (`:9222`) and pauses FB jobs & watchdog checks.
+   - **Dashboard & API only:** Double-click **`start.bat`**.
+3. You can also switch modes live at any time without restarting via the **Dashboard top bar** (`FB + ALI` | `FB ONLY` | `ALIBABA ONLY` | `PAUSED`), **Telegram** (`"fb only"`, `"fb lang"`, `"alibaba only"`, `"taobao lang"`, `"both"`, `"pause fb"`, `"pause alibaba"`), or **Hermes** (`POST /api/scheduler/channel-mode`).
+4. **Dedicated Facebook Chrome (`:9222`):** `launch_fb_browser.bat` → isolated profile `C:\SBAutomation\FreightFB`.
+5. **Dedicated Alibaba Chrome (`:9223`):** `launch_alibaba_browser.bat` → isolated profile `C:\SBAutomation\FreightAlibaba`.
 
 ### Startup vs. Autopilot Behavior (What Happens Right When You Open the App)
 - **Opening `start.bat` ONLY:** Starts the **FastAPI Backend + Dashboard (`:8000`)** only. It does **NOT** launch Facebook Chrome (`:9222`), Alibaba Chrome (`:9223`), or the Hermes/Autopilot scheduler.
@@ -71,7 +76,7 @@ Open **Settings & Campaign** in the left sidebar and configure each section:
 > [!warning] Dry-Run Mode Starts ON
 > On first launch, **DRY-RUN MODE (Safe Simulation)** is enabled. Outbound emails are logged locally as `dry_run` without touching real inboxes until you click the top-bar badge to switch to **LIVE EMAIL MODE**.
 
-- **Global Pause Kill-Switch (`POST /api/scheduler/pause` & `data/automation_paused.flag`):** Instantly stops ALL automation — Watchdog (`health_watchdog.py`), FB Harvester/Chatter/Watcher/Organic, and Alibaba (`:9223`) scripts will exit cleanly and **will NOT relaunch Chrome** while paused.
+- **Global & Per-Channel Pause Kill-Switch (`POST /api/scheduler/pause`, `POST /api/scheduler/channel-mode`, `data/automation_paused.flag`, `data/fb_paused.flag`, `data/alibaba_paused.flag`):** Instantly stops all automation OR isolates a single channel (`fb_only` / `alibaba_only`) — Watchdog (`health_watchdog.py`) and all FB/Alibaba scripts exit cleanly and **will NOT relaunch disabled Chrome ports**.
 - **Hard Pre-Send Safety Gates (`scripts/fb_safety.py`):** Strict `fb_thread_id` allowlist, `/messages/t/` URL + active chat header verify, auto-close floating mini-chats, final outbound language/content sanity lock, and instant Telegram `[NEEDS_HUMAN]` alerts (`POST /api/export/telegram-alert`).
 - **Daily Caps:** Email `20/day`; Facebook warm-up `5→8→12/day`; Alibaba warm-up `6→8→12/day`; any FB checkpoint (24h) or Alibaba login/CAPTCHA gate (12h) triggers an immediate pause + Telegram alert.
 

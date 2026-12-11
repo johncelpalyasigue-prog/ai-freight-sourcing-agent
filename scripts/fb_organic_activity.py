@@ -88,7 +88,7 @@ def mute_videos(page) -> None:
 
 
 def run_organic_session(cdp_url: str, fast_test: bool = False) -> dict[str, Any]:
-    paused, p_src = is_automation_paused()
+    paused, p_src = is_automation_paused(channel="facebook")
     if paused and not fast_test:
         log_live(f"Global Pause active ({p_src}). Skipping organic session.")
         return {"status": "paused_global"}

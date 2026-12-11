@@ -333,7 +333,7 @@ def send_messenger_reply(page, text: str, expected_company: str = "", expected_t
 
 def run_watcher(cdp_url: str, api_base: str, max_replies: int, live: bool) -> dict[str, Any]:
     run_id = f"fbwatch-{datetime.now().strftime('%Y%m%d-%H%M%S')}"
-    paused, p_src = is_automation_paused(api_base)
+    paused, p_src = is_automation_paused(api_base, channel="facebook")
     if paused and live:
         log_live(f"Global Pause active ({p_src}). Skipping live watcher run.")
         return {"run_id": run_id, "status": "paused_global", "messages_drafted_or_sent": 0}
@@ -706,12 +706,10 @@ def run_watcher(cdp_url: str, api_base: str, max_replies: int, live: bool) -> di
                         reply_msg = random.choice(STAGE2_STEP4_VARIANTS)
 
                     if reply_msg:
-                        # Hard filter: drop "subject:" headers AND any line mentioning cargo
-                        # inspection/checking (forbidden question — seen in 2026-12-03 KingLogistics draft).
+                        # Hard filter: drop "subject:" headers if an email-style header leaked.
                         reply_msg = "\n".join(
                             ln for ln in reply_msg.splitlines()
                             if not ln.strip().lower().startswith("subject:")
-                            and "inspect" not in ln.strip().lower()
                         ).strip()[:1200]
                         reply_msg = sanitize_outbound(reply_msg)
                         ok_out, out_reason = validate_outbound_reply(reply_msg, matched["company_name"], inbound_only)

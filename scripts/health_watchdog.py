@@ -130,12 +130,17 @@ def restart_alibaba_cdp() -> bool:
 def run_watchdog(check_only: bool = False, verbose: bool = False) -> dict[str, Any]:
     events: list[str] = []
     api_ok = check_backend()
-    cdp_ok = check_chrome_cdp("http://127.0.0.1:9222")
-    alibaba_enabled = ALIBABA_PROFILE_DIR.exists()
-    alibaba_cdp_ok = check_chrome_cdp("http://127.0.0.1:9223") if alibaba_enabled else True
+    api_url = "http://127.0.0.1:8000" if api_ok else None
+    global_paused, pause_src = is_automation_paused(api_url)
+    fb_paused, fb_pause_src = is_automation_paused(api_url, channel="facebook")
+    ali_paused, ali_pause_src = is_automation_paused(api_url, channel="alibaba")
+
+    fb_active = not fb_paused
+    alibaba_active = ALIBABA_PROFILE_DIR.exists() and not ali_paused
+    cdp_ok = check_chrome_cdp("http://127.0.0.1:9222") if fb_active else True
+    alibaba_cdp_ok = check_chrome_cdp("http://127.0.0.1:9223") if alibaba_active else True
     pause_until = active_checkpoint_pause()
     alibaba_pause_until = active_alibaba_pause()
-    global_paused, pause_src = is_automation_paused("http://127.0.0.1:8000" if api_ok else None)
 
     if not api_ok and not check_only:
         recovered = restart_backend()
@@ -156,42 +161,52 @@ def run_watchdog(check_only: bool = False, verbose: bool = False) -> dict[str, A
             "api_ok": api_ok,
             "cdp_ok": cdp_ok,
             "alibaba_cdp_ok": alibaba_cdp_ok,
+            "fb_enabled": fb_active,
+            "alibaba_enabled": alibaba_active,
             "paused": True,
             "pause_source": pause_src,
             "events": events,
         }
 
-    if not cdp_ok and not check_only:
-        recovered = restart_chrome_cdp()
-        cdp_ok = recovered
-        events.append(
-            "RECOVERED: Dedicated FB Chrome (:9222) was closed and has been relaunched."
-            if recovered
-            else "ALERT: Dedicated FB Chrome (:9222) is DOWN — open launch_fb_browser.bat & confirm FB login."
-        )
-    elif not cdp_ok:
-        events.append("DOWN: Dedicated FB Chrome (:9222) unreachable.")
+    if fb_active:
+        if not cdp_ok and not check_only:
+            recovered = restart_chrome_cdp()
+            cdp_ok = recovered
+            events.append(
+                "RECOVERED: Dedicated FB Chrome (:9222) was closed and has been relaunched."
+                if recovered
+                else "ALERT: Dedicated FB Chrome (:9222) is DOWN — open launch_fb_browser.bat & confirm FB login."
+            )
+        elif not cdp_ok:
+            events.append("DOWN: Dedicated FB Chrome (:9222) unreachable.")
+    elif verbose:
+        print(f"SKIPPED FB Chrome (:9222): disabled ({fb_pause_src}).")
 
-    if alibaba_enabled and not alibaba_cdp_ok and not check_only and not alibaba_pause_until:
-        recovered_ali = restart_alibaba_cdp()
-        alibaba_cdp_ok = recovered_ali
-        events.append(
-            "RECOVERED: Dedicated Alibaba Chrome (:9223) was closed and has been relaunched."
-            if recovered_ali
-            else "ALERT: Dedicated Alibaba Chrome (:9223) is DOWN — open launch_alibaba_browser.bat & confirm Alibaba login."
-        )
-    elif alibaba_enabled and not alibaba_cdp_ok:
-        events.append("DOWN: Dedicated Alibaba Chrome (:9223) unreachable.")
+    if alibaba_active:
+        if not alibaba_cdp_ok and not check_only and not alibaba_pause_until:
+            recovered_ali = restart_alibaba_cdp()
+            alibaba_cdp_ok = recovered_ali
+            events.append(
+                "RECOVERED: Dedicated Alibaba Chrome (:9223) was closed and has been relaunched."
+                if recovered_ali
+                else "ALERT: Dedicated Alibaba Chrome (:9223) is DOWN — open launch_alibaba_browser.bat & confirm Alibaba login."
+            )
+        elif not alibaba_cdp_ok:
+            events.append("DOWN: Dedicated Alibaba Chrome (:9223) unreachable.")
+    elif verbose and ALIBABA_PROFILE_DIR.exists():
+        print(f"SKIPPED Alibaba Chrome (:9223): disabled ({ali_pause_src}).")
 
-    if pause_until:
+    if fb_active and pause_until:
         events.append(f"CHECKPOINT PAUSE ACTIVE until {pause_until} — manual Facebook check required.")
-    if alibaba_pause_until:
+    if alibaba_active and alibaba_pause_until:
         events.append(f"ALIBABA GATE PAUSE ACTIVE until {alibaba_pause_until} — manual Alibaba check required.")
 
     status = {
         "api_ok": api_ok,
         "cdp_ok": cdp_ok,
         "alibaba_cdp_ok": alibaba_cdp_ok,
+        "fb_enabled": fb_active,
+        "alibaba_enabled": alibaba_active,
         "checkpoint_pause": pause_until,
         "alibaba_pause": alibaba_pause_until,
         "events": events,
@@ -199,8 +214,9 @@ def run_watchdog(check_only: bool = False, verbose: bool = False) -> dict[str, A
     if events:
         print("\n".join(events))
     elif verbose:
-        ali_txt = "OK" if alibaba_cdp_ok else "DOWN"
-        print(f"HEALTHY: FreightAgent PH (:8000) OK | FB Chrome (:9222) OK | Alibaba Chrome (:9223) {ali_txt}.")
+        fb_txt = "OFF" if not fb_active else ("OK" if cdp_ok else "DOWN")
+        ali_txt = "OFF" if not alibaba_active else ("OK" if alibaba_cdp_ok else "DOWN")
+        print(f"HEALTHY: FreightAgent PH (:8000) OK | FB Chrome (:9222) {fb_txt} | Alibaba Chrome (:9223) {ali_txt}.")
     return status
 
 

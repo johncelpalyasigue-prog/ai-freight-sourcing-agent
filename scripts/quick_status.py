@@ -41,9 +41,21 @@ def main() -> int:
     conn = sqlite3.connect(DB_PATH)
     conn.row_factory = sqlite3.Row
     try:
-        paused = bool((conn.execute("SELECT automation_paused FROM app_settings LIMIT 1").fetchone() or [0])[0])
+        s_cols = {r[1] for r in conn.execute("PRAGMA table_info(app_settings)").fetchall()}
+        if "fb_enabled" in s_cols and "alibaba_enabled" in s_cols:
+            srow = conn.execute("SELECT automation_paused, fb_enabled, alibaba_enabled FROM app_settings LIMIT 1").fetchone()
+            paused = bool(srow[0]) if srow else False
+            fb_on = bool(srow[1]) if srow else True
+            ali_on = bool(srow[2]) if srow else True
+        else:
+            paused = bool((conn.execute("SELECT automation_paused FROM app_settings LIMIT 1").fetchone() or [0])[0])
+            fb_on, ali_on = True, True
         if (ROOT / "data" / "automation_paused.flag").exists():
             paused = True
+        if (ROOT / "data" / "fb_paused.flag").exists():
+            fb_on = False
+        if (ROOT / "data" / "alibaba_paused.flag").exists():
+            ali_on = False
 
         fwds = conn.execute(
             """
@@ -102,7 +114,14 @@ def main() -> int:
     if ali_dms_today is None:
         ali_dms_today = conn_sent.get(("alibaba", today), 0)
 
-    status_txt = "⏸️ Naka-PAUSE" if paused else "🟢 Tumatakbo (LIVE)"
+    if paused or (not fb_on and not ali_on):
+        status_txt = "⏸️ Naka-PAUSE"
+    elif fb_on and ali_on:
+        status_txt = "🟢 Tumatakbo (FB + Alibaba)"
+    elif fb_on:
+        status_txt = "🔵 Tumatakbo (Facebook ONLY)"
+    else:
+        status_txt = "🟠 Tumatakbo (Alibaba ONLY)"
     lines = [
         f"📊 FreightAgent PH Update ({datetime.now().strftime('%I:%M %p').lstrip('0')})",
         f"• Status: {status_txt}",

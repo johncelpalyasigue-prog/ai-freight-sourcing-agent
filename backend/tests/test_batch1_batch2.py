@@ -43,16 +43,18 @@ def test_alibaba_lock_isolated_acquisition(tmp_path: Path, monkeypatch):
     assert current_alibaba_lock_owner() is None
 
 
-def test_excel_two_tabs_evidence_and_no_inspection():
-    assert "Free Inspection" not in EXPORT_COLUMNS
+def test_excel_two_tabs_evidence_inspection_and_lcl_target():
+    assert "Cargo Inspection" in EXPORT_COLUMNS
+    assert "LCL vs 7K Target" in EXPORT_COLUMNS
     assert "DDP to Baesa QC" in EXPORT_COLUMNS
     assert "Quote Evidence / Source" in EXPORT_COLUMNS
     assert "Source Channel" in EXPORT_COLUMNS
 
     q_active = SimpleNamespace(
         compliance_score=47,
-        flags_json='{"ddp":"green","cod":"yellow"}',
+        flags_json='{"ddp":"green","cod":"yellow","lcl_price_target":"yellow","free_inspection":"paid"}',
         lcl_rate_per_cbm="7500",
+        lcl_currency="PHP",
         lcl_min_cbm="0.5",
         lcl_pro_rata_status="yes",
         air_rate_per_kg="400",
@@ -63,6 +65,8 @@ def test_excel_two_tabs_evidence_and_no_inspection():
         containers_per_week="2",
         lcl_transit_days="12-15",
         air_transit_days="3-5",
+        free_inspection_status="paid",
+        free_inspection_notes="RMB 20/box",
         fragile_tape_status="yes",
         ddp_to_hc_status="yes",
         cod_delivery_first_status="no",
@@ -125,6 +129,10 @@ def test_excel_two_tabs_evidence_and_no_inspection():
     ev_col = EXPORT_COLUMNS.index("Quote Evidence / Source") + 1
     ev_val = ws_active.cell(2, ev_col).value
     assert "rate_card.jpg" in ev_val and "PHP 400/kg" in ev_val
+    insp_col = EXPORT_COLUMNS.index("Cargo Inspection") + 1
+    assert "Paid" in ws_active.cell(2, insp_col).value and "RMB 20/box" in ws_active.cell(2, insp_col).value
+    tgt_col = EXPORT_COLUMNS.index("LCL vs 7K Target") + 1
+    assert "Negotiate" in ws_active.cell(2, tgt_col).value
 
 
 def test_alibaba_channel_diversity_gate():
@@ -206,3 +214,148 @@ def test_alibaba_warmup_followup_enrich_and_ack_guard():
     for air_q, sea_q in seen_pairs:
         assert "fcl" not in (air_q + sea_q).lower()
         assert any(k in (air_q + sea_q).lower() for k in ("manila", "philippines"))
+
+
+def test_lcl_7k_target_flag_and_required_inspection_stage1():
+    from app.services.state_machine import compute_quote_score_and_flags, evaluate_lcl_vs_target
+
+    def _q(**kw):
+        defaults = dict(
+            ddp_to_hc_status="yes",
+            lcl_rate_per_cbm=None,
+            lcl_currency=None,
+            lcl_pro_rata_status="unknown",
+            air_rate_per_kg=None,
+            air_currency=None,
+            air_volumetric_divisor=None,
+            containers_per_week=None,
+            lcl_transit_days=None,
+            air_transit_days=None,
+            free_inspection_status="unknown",
+            fragile_tape_status="unknown",
+            cod_delivery_first_status="unknown",
+            china_warehouse_address=None,
+            ph_warehouse_address=None,
+            ph_contact_person=None,
+            ph_contact_number=None,
+            cod_notes=None,
+            ddp_notes=None,
+            air_notes=None,
+            ai_summary_en=None,
+        )
+        defaults.update(kw)
+        return SimpleNamespace(**defaults)
+
+    assert evaluate_lcl_vs_target(_q(lcl_rate_per_cbm="6700", lcl_currency="PHP"))[0] == "green"
+    assert evaluate_lcl_vs_target(_q(lcl_rate_per_cbm="7000", lcl_currency="PHP"))[0] == "green"
+    assert evaluate_lcl_vs_target(_q(lcl_rate_per_cbm="7500", lcl_currency="PHP"))[0] == "yellow"
+    assert evaluate_lcl_vs_target(_q(lcl_rate_per_cbm="180", lcl_currency="USD"))[0] == "red"
+    assert evaluate_lcl_vs_target(_q(lcl_rate_per_cbm="120", lcl_currency="USD"))[0] == "green"
+    assert evaluate_lcl_vs_target(_q(lcl_rate_per_cbm="820", lcl_currency="RMB"))[0] == "green"
+    assert evaluate_lcl_vs_target(_q(lcl_rate_per_cbm="200 (1-5cbm), 180 (5-10cbm)", lcl_currency="USD"))[0] == "red"
+
+    _, flags, missing_s1, _ = compute_quote_score_and_flags(
+        _q(lcl_rate_per_cbm="180", lcl_currency="USD", free_inspection_status="unknown")
+    )
+    assert flags["lcl_price_target"] == "red"
+    assert flags["free_inspection"] == "missing"
+    assert "free_inspection_status" in missing_s1
+
+    _, flags_paid, missing_paid, _ = compute_quote_score_and_flags(
+        _q(lcl_rate_per_cbm="6800", lcl_currency="PHP", free_inspection_status="paid")
+    )
+    assert flags_paid["lcl_price_target"] == "green"
+    assert flags_paid["free_inspection"] == "yellow"
+    assert "free_inspection_status" not in missing_paid
+
+
+def test_independent_channel_pause_flags_and_telegram_commands(tmp_path: Path, monkeypatch):
+    master = tmp_path / "automation_paused.flag"
+    fb_flag = tmp_path / "fb_paused.flag"
+    ali_flag = tmp_path / "alibaba_paused.flag"
+
+    # Both enabled by default
+    assert not is_automation_paused(api_base=None, flag_path=master, channel="facebook")[0]
+    assert not is_automation_paused(api_base=None, flag_path=master, channel="alibaba")[0]
+
+    # FB-only mode (alibaba_paused.flag present)
+    ali_flag.write_text("alibaba_paused\n", encoding="utf-8")
+    assert not is_automation_paused(api_base=None, flag_path=master, channel="facebook")[0]
+    ali_p, ali_src = is_automation_paused(api_base=None, flag_path=master, channel="alibaba")
+    assert ali_p and ali_src == "local_alibaba_pause_flag"
+
+    # Alibaba-only mode (fb_paused.flag present, alibaba cleared)
+    ali_flag.unlink()
+    fb_flag.write_text("fb_paused\n", encoding="utf-8")
+    fb_p, fb_src = is_automation_paused(api_base=None, flag_path=master, channel="facebook")
+    assert fb_p and fb_src == "local_fb_pause_flag"
+    assert not is_automation_paused(api_base=None, flag_path=master, channel="alibaba")[0]
+
+    # Master pause overrides both
+    master.write_text("paused\n", encoding="utf-8")
+    assert is_automation_paused(api_base=None, flag_path=master, channel="facebook")[0]
+    assert is_automation_paused(api_base=None, flag_path=master, channel="alibaba")[0]
+
+    # Telegram command routing for fb_only / alibaba_only / taobao lang / both / pause fb / pause alibaba
+    import cloud_scheduler
+
+    calls: list[dict] = []
+    monkeypatch.setattr(cloud_scheduler, "_post_channel_mode", lambda payload: calls.append(payload))
+
+    assert "Facebook Agent ONLY" in cloud_scheduler._handle_telegram_text("fb lang muna")
+    assert "Alibaba Agent ONLY" in cloud_scheduler._handle_telegram_text("taobao lang")
+    assert "Parehong Facebook at Alibaba" in cloud_scheduler._handle_telegram_text("run both")
+    assert "PAUSE muna ang Facebook" in cloud_scheduler._handle_telegram_text("pause fb")
+    assert "PAUSE muna ang Alibaba" in cloud_scheduler._handle_telegram_text("pause alibaba")
+    assert "ON na ulit ang Facebook" in cloud_scheduler._handle_telegram_text("resume fb")
+    assert "ON na ulit ang Alibaba" in cloud_scheduler._handle_telegram_text("resume taobao")
+    assert calls == [
+        {"mode": "fb_only"},
+        {"mode": "alibaba_only"},
+        {"mode": "both"},
+        {"fb_enabled": False},
+        {"alibaba_enabled": False},
+        {"fb_enabled": True},
+        {"alibaba_enabled": True},
+    ]
+
+
+def test_watchdog_skips_disabled_channel_chrome(monkeypatch):
+    import health_watchdog
+
+    monkeypatch.setattr(health_watchdog, "check_backend", lambda: True)
+    monkeypatch.setattr(health_watchdog, "ALIBABA_PROFILE_DIR", Path(__file__).parent)
+    monkeypatch.setattr(health_watchdog, "active_checkpoint_pause", lambda: None)
+    monkeypatch.setattr(health_watchdog, "active_alibaba_pause", lambda: None)
+
+    checked_ports: list[str] = []
+
+    def fake_cdp(url: str = "http://127.0.0.1:9222") -> bool:
+        checked_ports.append(url)
+        return True
+
+    monkeypatch.setattr(health_watchdog, "check_chrome_cdp", fake_cdp)
+
+    # FB-only mode: should ONLY probe :9222, NEVER :9223
+    def fake_paused_fb_only(api_base=None, channel=None):
+        if channel == "alibaba":
+            return True, "local_alibaba_pause_flag"
+        return False, ""
+
+    monkeypatch.setattr(health_watchdog, "is_automation_paused", fake_paused_fb_only)
+    st_fb = health_watchdog.run_watchdog(check_only=True)
+    assert st_fb["fb_enabled"] is True and st_fb["alibaba_enabled"] is False
+    assert checked_ports == ["http://127.0.0.1:9222"]
+
+    # Alibaba-only mode: should ONLY probe :9223, NEVER :9222
+    checked_ports.clear()
+
+    def fake_paused_ali_only(api_base=None, channel=None):
+        if channel == "facebook":
+            return True, "local_fb_pause_flag"
+        return False, ""
+
+    monkeypatch.setattr(health_watchdog, "is_automation_paused", fake_paused_ali_only)
+    st_ali = health_watchdog.run_watchdog(check_only=True)
+    assert st_ali["fb_enabled"] is False and st_ali["alibaba_enabled"] is True
+    assert checked_ports == ["http://127.0.0.1:9223"]

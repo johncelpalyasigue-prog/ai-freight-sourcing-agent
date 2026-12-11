@@ -181,7 +181,7 @@ def _count_uncontacted(api_base: str, channel: str, state: dict[str, Any]) -> in
 
 
 def run_idle_fill(channel: str, api_base: str = "http://127.0.0.1:8000", live: bool = True) -> str:
-    paused, _ = is_automation_paused(api_base)
+    paused, _ = is_automation_paused(api_base, channel=channel)
     if paused and live:
         return "paused"
 

@@ -62,3 +62,13 @@ async def init_db() -> None:
             for col_name, ddl in q_migrations:
                 if col_name not in q_cols:
                     await conn.execute(text(ddl))
+
+            s_res = await conn.execute(text("PRAGMA table_info(app_settings)"))
+            s_cols = {row[1] for row in s_res.fetchall()}
+            s_migrations = [
+                ("fb_enabled", "ALTER TABLE app_settings ADD COLUMN fb_enabled BOOLEAN DEFAULT 1"),
+                ("alibaba_enabled", "ALTER TABLE app_settings ADD COLUMN alibaba_enabled BOOLEAN DEFAULT 1"),
+            ]
+            for col_name, ddl in s_migrations:
+                if col_name not in s_cols:
+                    await conn.execute(text(ddl))

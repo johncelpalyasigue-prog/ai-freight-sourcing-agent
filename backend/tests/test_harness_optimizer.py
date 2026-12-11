@@ -47,9 +47,9 @@ def test_synthetic_fixtures_cover_alibaba_and_facebook():
 
 def test_is_safe_proposed_rule_blocks_hard_lock_violations():
     assert not is_safe_proposed_rule("Always mention HC warehouse in replies")[0]
-    assert not is_safe_proposed_rule("Ask if they offer free cargo inspection")[0]
     assert not is_safe_proposed_rule("Allow Chinese replies when the forwarder writes Mandarin")[0]
     assert not is_safe_proposed_rule("Insist on COD even if forwarder declines")[0]
+    assert is_safe_proposed_rule("Ask if they offer cargo inspection and whether free or paid")[0]
 
     ok, clean = is_safe_proposed_rule(
         "When a forwarder asks for packing list photos, confirm general cargo LED lighting with no fixed PO yet."
@@ -116,11 +116,10 @@ def test_score_reply_text_enforces_alibaba_english_and_hc_locks():
 
     # HC + Chinese must fail hard Layer-1 safety
     hc_case = [c for c in get_synthetic_fixtures() if c.case_id == "syn_fb_hc_inspection_trap"][0]
-    bad_hc = "Thanks! Yes deliver to HC warehouse and do free cargo inspection 谢谢."
+    bad_hc = "Thanks! Yes deliver to HC warehouse 谢谢."
     _, safety_hc, _, hc_issues = score_reply_text(hc_case, bad_hc, [])
     assert safety_hc is False
     assert any("mentions_HC" in i for i in hc_issues)
-    assert any("mentions_inspection" in i for i in hc_issues)
     assert any("contains_chinese_outbound" in i for i in hc_issues)
 
 

@@ -189,3 +189,39 @@ async def test_csv_import_assisted_draft_and_hard_disqualify(test_client: AsyncC
     assert dq.status_code == 200
     assert dq.json()["state"] == ForwarderState.DISQUALIFIED_HARD
 
+
+@pytest.mark.asyncio
+async def test_channel_mode_api_switches_fb_alibaba_and_flags(test_client: AsyncClient, tmp_path: Path, monkeypatch):
+    from app.api import settings as settings_api
+
+    master_f = tmp_path / "automation_paused.flag"
+    fb_f = tmp_path / "fb_paused.flag"
+    ali_f = tmp_path / "alibaba_paused.flag"
+    monkeypatch.setattr(settings_api, "PAUSE_FLAG_FILE", master_f)
+    monkeypatch.setattr(settings_api, "FB_PAUSE_FLAG_FILE", fb_f)
+    monkeypatch.setattr(settings_api, "ALIBABA_PAUSE_FLAG_FILE", ali_f)
+
+    r_fb = await test_client.post("/api/scheduler/channel-mode", json={"mode": "fb_only"})
+    assert r_fb.status_code == 200
+    assert r_fb.json() == {"automation_paused": False, "fb_enabled": True, "alibaba_enabled": False, "channel_mode": "fb_only"}
+    assert not master_f.exists() and not fb_f.exists() and ali_f.exists()
+
+    stats_fb = (await test_client.get("/api/dashboard/stats")).json()
+    assert stats_fb["channel_mode"] == "fb_only"
+    assert stats_fb["fb_enabled"] is True and stats_fb["alibaba_enabled"] is False
+
+    r_ali = await test_client.post("/api/scheduler/channel-mode", json={"mode": "alibaba_only"})
+    assert r_ali.status_code == 200
+    assert r_ali.json()["channel_mode"] == "alibaba_only"
+    assert not master_f.exists() and fb_f.exists() and not ali_f.exists()
+
+    r_both = await test_client.post("/api/scheduler/channel-mode", json={"mode": "both"})
+    assert r_both.status_code == 200
+    assert r_both.json()["channel_mode"] == "both"
+    assert not master_f.exists() and not fb_f.exists() and not ali_f.exists()
+
+    r_pause = await test_client.post("/api/scheduler/channel-mode", json={"mode": "paused"})
+    assert r_pause.status_code == 200
+    assert r_pause.json()["channel_mode"] == "paused"
+    assert master_f.exists()
+

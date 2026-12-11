@@ -16,14 +16,22 @@ if str(SCRIPTS_DIR) not in sys.path:
 from fb_human import detect_automated_bot_reply, detect_service_modes, get_warmup_daily_cap
 
 
-def test_banned_inspection_and_template_phrases_rejected():
-    r1 = check_message_uniqueness(
-        "Hi po! Do you offer free cargo inspection and airfreight from China to Manila?",
+def test_inspection_and_skill_driven_pricing_allowed_while_templates_rejected():
+    # Cargo inspection service & fee questions ARE allowed (open-box damage photo/video)
+    r_insp = check_message_uniqueness(
+        "Do you offer cargo inspection at your China warehouse, and is it free or with a fee?",
         [],
         channel="facebook",
     )
-    assert not r1.passed
-    assert "inspection" in r1.reason
+    assert r_insp.passed
+
+    # Pricing tone is skill/context-driven (so cheap <= PHP 7,000 quotes are never false-blocked by Python regex)
+    r_cheap = check_message_uniqueness(
+        "6,500 PHP/CBM is a good price. Do you also offer cargo inspection at your China warehouse?",
+        [],
+        channel="facebook",
+    )
+    assert r_cheap.passed
 
     r2 = check_message_uniqueness(
         "Dear KingLogistics Team, Thank you for your previous message regarding lighting.",

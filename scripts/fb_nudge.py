@@ -76,7 +76,7 @@ def run_48h_nudges(
             if dr.status_code != 200:
                 continue
             msg = (dr.json().get("message_text") or "").strip()[:300]
-            if not msg or "inspection" in msg.lower():
+            if not msg:
                 continue
 
             if not live:

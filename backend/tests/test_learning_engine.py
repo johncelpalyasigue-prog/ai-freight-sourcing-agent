@@ -98,10 +98,13 @@ def test_approve_pending_and_add_rule_and_block(tmp_path: Path):
     rules = load_active_learned_rules(pb)
     assert any("volumetric divisor" in r.lower() for r in rules)
 
-    # Hard safety lock blocks HC & cargo inspection rules
-    ok_bad, msg_bad = add_active_rule("Always ask for free inspection before shipping.", pb)
+    # Hard safety lock still blocks HC rules, while allowing cargo inspection rules
+    ok_bad, msg_bad = add_active_rule("Always mention HC warehouse in every reply.", pb)
     assert ok_bad is False
     assert "safety lock" in msg_bad.lower()
+
+    ok_insp, _ = add_active_rule("Always ask if cargo inspection is free or paid.", pb)
+    assert ok_insp is True
 
     # Add custom blocked keyword
     ok_blk, blk = add_custom_blocked_term("Air China Promo", pb)

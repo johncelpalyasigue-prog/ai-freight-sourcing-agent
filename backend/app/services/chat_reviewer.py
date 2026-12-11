@@ -1,10 +1,11 @@
 """
 2-Layer Pre-Send Chat Reviewer for FreightAgent PH (Facebook Messenger & Alibaba).
 Layer 1: Zero-token deterministic Python policy check (no Chinese, strict Tagalog mirror,
-         no HC/inspection, no arguing, no wrong identity, <=52 words).
+         no HC, no arguing, no wrong identity, <=52 words).
 Layer 2: Lightweight qwen3.8-flash (non-thinking) reviewer (~150 tokens, runs ONLY when
          a real reply is drafted) to catch repeated facts ('no batteries' twice),
-         hallucinated terms, or awkward tone and rewrite cleanly in 1 shot.
+         over-target LCL price acceptance (>PHP 7,000/CBM), hallucinated terms, or awkward tone
+         and rewrite cleanly in 1 shot.
 """
 from __future__ import annotations
 
@@ -42,11 +43,8 @@ def deterministic_review(
     if len(txt) < 10:
         return False, ["empty_or_too_short"]
 
-    low = txt.lower()
     if _HC_WORD_RE.search(txt):
         issues.append("mentions_HC")
-    if "inspect" in low or "验货" in txt:
-        issues.append("mentions_inspection")
     if _BAD_TONE_OR_IDENTITY_RE.search(txt):
         issues.append("argumentative_or_wrong_identity")
     if channel in ("facebook", "alibaba"):
@@ -109,15 +107,16 @@ async def review_outbound_draft(
         f"Forwarder's latest message: \"{(forwarder_latest_inbound or '(initial opener)')[:280]}\"\n"
         f"Proposed reply to review: \"{draft}\"\n"
         f"FACTS:\n{product_facts[:650]}\n\n"
-        "CHECK THESE 6 RULES:\n"
+        "CHECK THESE 7 RULES:\n"
         f"1. Language: {lang_rule}\n"
         "2. Identity: We are a Philippine buyer in Quezon City (NEVER say we are Chinese or in China).\n"
         "3. Never Argue: If they decline COD or state payment terms, politely say 'Noted on your payment terms, thank you!' — NEVER argue or say 'we insist / refuse prepayment'.\n"
         "4. No Repetition: Do NOT repeat 'no batteries' or 'corrugated boxes' if our previous message already said it and they didn't ask again.\n"
-        "5. No Hallucinations: Never invent payment days/prices, never mention 'HC' or 'inspection'.\n"
-        "6. Concise: Strictly 12-42 words, 1-2 short natural sentences, NO bullets.\n"
+        "5. No Hallucinations & Inspection FAQ: Never invent payment days/prices, never mention 'HC'. Asking about cargo inspection service & fee IS ALLOWED; if they ask what kind of inspection, say simply open the box to check if the item is damaged and send photos (or a short video if they can).\n"
+        "6. LCL Price Target (<= PHP 7,000/CBM, ~USD 120/CBM, ~RMB 860/CBM): NEVER praise or accept a quote above PHP 7,000/CBM (NEVER say 'sounds fair' or 'good price'). If they quoted above PHP 7,000/CBM (~USD 120/CBM), politely counter that we currently pay PHP 7,000/CBM (~USD 120/CBM) and are looking for PHP 7,000/CBM or below for recurring orders.\n"
+        "7. Concise: Strictly 12-44 words, 1-2 short natural sentences, NO bullets.\n"
         + (
-            "7. Alibaba B2B Clarity: NEVER abbreviate 'QC' alone — always write 'Quezon City, Metro Manila 1106, Philippines'. If they mention a wrong product card/listing or are an AI assistant, politely clarify to ignore the listing and ask for standard China-to-Manila DDP Air/LCL rates or a human logistics rep.\n"
+            "8. Alibaba B2B Clarity: NEVER abbreviate 'QC' alone — always write 'Quezon City, Metro Manila 1106, Philippines'. If they mention a wrong product card/listing or are an AI assistant, politely clarify to ignore the listing and ask for standard China-to-Manila DDP Air/LCL rates or a human logistics rep.\n"
             if channel == "alibaba"
             else ""
         )

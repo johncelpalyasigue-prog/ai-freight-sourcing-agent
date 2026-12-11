@@ -226,12 +226,24 @@ class AppSettings(Base):
     search_api_key: Mapped[str] = mapped_column(String(300), default="")
 
     automation_paused: Mapped[bool] = mapped_column(Boolean, default=False)
+    fb_enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    alibaba_enabled: Mapped[bool] = mapped_column(Boolean, default=True)
     dry_run_mode: Mapped[bool] = mapped_column(Boolean, default=True)
     daily_email_limit: Mapped[int] = mapped_column(Integer, default=20)
     max_followups: Mapped[int] = mapped_column(Integer, default=2)
     followup_delay_hours: Mapped[int] = mapped_column(Integer, default=48)
     imap_poll_minutes: Mapped[int] = mapped_column(Integer, default=5)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
+
+    @property
+    def channel_mode(self) -> str:
+        if self.automation_paused or (not self.fb_enabled and not self.alibaba_enabled):
+            return "paused"
+        if self.fb_enabled and self.alibaba_enabled:
+            return "both"
+        if self.fb_enabled:
+            return "fb_only"
+        return "alibaba_only"
 
 
 class DiscoveryJob(Base):

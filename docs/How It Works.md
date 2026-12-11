@@ -40,7 +40,7 @@ flowchart TD
     end
 
     subgraph API["FreightAgent PH FastAPI Backend (:8000 · SQLite)"]
-        DIV["message_diversity.py<br/>6-Layer Anti-Repetition Gate<br/>(≤52w · Trigram ≤0.32 · No HC · No Inspection)"]
+        DIV["message_diversity.py<br/>6-Layer Anti-Repetition Gate<br/>(≤52w · Trigram ≤0.32 · No HC)"]
         VIS["attachments.py + vision_ocr.py<br/>PDF / XLSX / CSV + JPG/PNG Rate Cards"]
         SM["state_machine.py + llm_client.py<br/>Answer-First Replies · Quote Scoring<br/>Green/Yellow/Red Flags · Step 4 Trigger"]
         DB[("SQLite DB<br/>fb_page_id · fb_thread_id<br/>service_modes · FCL/LCL/Air")]
@@ -72,7 +72,9 @@ flowchart TD
 | **Shipping Flow** | China supplier drops off at **Forwarder's China Warehouse** → **DDP (Door-to-Door, Customs Cleared)** via **Airfreight + LCL Sea Freight** *(FCL removed)* to Forwarder's PH Warehouse → **Free door-to-door delivery to our warehouse in Baesa, Quezon City, Metro Manila 1106, Philippines** |
 | **Payment Term Asked** | **COD — Delivery of goods first before payment** (`货到付款`) |
 | **Step 4 (Conditional)** | Once Stage-1 rates arrive → automatically ask **China warehouse address**, **Philippines warehouse address**, **PH contact person**, and **PH contact number** |
-| **Strict Exclusions** | **NEVER mention `"HC"`** (hard regex reject; `"40HC"` container size still allowed). **NEVER ask about cargo inspection / checking.** |
+| **LCL Sea DDP Price Target** | Currently paying **`PHP 7,000/CBM`** (`~USD 120/CBM` / `~RMB 860/CBM`); actively seek **`<= PHP 7,000/CBM`**. NEVER say *"sounds fair"* or accept higher rates — negotiate politely toward `<= PHP 7,000/CBM` |
+| **Cargo Inspection Service & FAQ** | **Always ask** if they offer cargo inspection at their China warehouse and whether it is **free** (include) or **paid** (keep forwarder & request fee quote so boss can decide). If asked *what kind of cargo inspection*, say ONLY: **open the box to check if the item is damaged and send photos (or a short video if available)** |
+| **Strict Exclusions** | **NEVER mention `"HC"`** (hard regex reject; `"40HC"` container size still allowed). **NEVER praise/accept LCL quotes above `PHP 7,000/CBM`.** |
 | **Messaging Style** | Ultra-short human texting (**15–40 words**, hard `<= 52 words`, **NO bullet lists**), **Answer-First** (always answer the forwarder's exact question first), **1 focused question per bubble**; Taglish only for PH forwarders, clean English for international `Co., Ltd.`, Chinese if they write Chinese |
 | **Qualification Policy** | **Collect All, Flag Gaps** (Green / Yellow / Red). Hard-disqualify only if they explicitly cannot ship China→PH DDP or refuse lighting fixtures |
 
@@ -95,7 +97,7 @@ Tuned strictly to `~1.0–1.2 KB` each so **`qwen3.8-flash` (non-thinking)** nev
 - **`scripts/fb_lock.py`**
   - `fb_browser_lock(job_name)` — Windows PID-verified, stale-safe (`20m`) single-instance lock (`data/fb_browser.lock`) so scheduled runs and UI clicks never collide on Chrome `:9222`.
 - **`scripts/fb_safety.py`** *(Hard Pre-Send & Anti-Wrong-Send Safety Gates — 0 LLM tokens)*
-  - `is_automation_paused(api_base)` — Global Pause Kill-Switch checking `data/automation_paused.flag` + `/api/settings` (`automation_paused`) respected by Watchdog, Harvester, Chatter, Watcher, Organic, and Alibaba scripts.
+  - `is_automation_paused(api_base, channel=None)` — Global + Per-Channel Kill-Switch checking `data/automation_paused.flag`, `data/fb_paused.flag`, `data/alibaba_paused.flag`, and `/api/settings` (`automation_paused`, `fb_enabled`, `alibaba_enabled`) — enables independent **FB-Only**, **Alibaba-Only**, **Both**, or **Paused** mode across Watchdog, Scheduler, Dashboard, Telegram, and Hermes (`POST /api/scheduler/channel-mode`).
   - `send_telegram_alert(api_base, title, detail)` — Instant Telegram alert via `POST /api/export/telegram-alert` for `[NEEDS_HUMAN]`, `[BLOCKED_BY_SANITY_GATE]`, and FB/Alibaba checkpoints.
   - `close_floating_chat_popups(page)`, `verify_messenger_recipient`, `validate_outbound_reply`, `detect_needs_human_escalation`, `is_junk_company_name`, `is_irrelevant_fb_page` (blocks airlines & wrong-country pages).
 - **Dual-Browser Alibaba Sourcing Agent (`:9223`, Zero Collision with FB `:9222`):**
@@ -129,13 +131,13 @@ Tuned strictly to `~1.0–1.2 KB` each so **`qwen3.8-flash` (non-thinking)** nev
   - 1-command connector saving Telegram Bot Token + Chat ID locally into FreightAgent PH settings & Hermes `.env`, then verifying with a live `.xlsx` delivery.
 
 ### C. FreightAgent PH Backend Services (`backend/app/services/`)
-- **`message_diversity.py`** & **`chat_reviewer.py`** — 6-Layer Anti-Repetition Engine + **2-Layer Pre-Send Chat Reviewer** (`0` tokens when idle; `~150` tokens right before a real send): English-first opener (never guesses Tagalog from `"Philippines"` in Page name), strict Tagalog mirroring (only if forwarder wrote Tagalog), **ZERO Chinese outbound** on FB/Alibaba, *"Never Argue, Just Note & Flag"*, no repeating answered facts, Philippine Quezon City buyer identity, hard `<= 52w`, and hard rejects on `"HC"` / `"inspection"`.
+- **`message_diversity.py`** & **`chat_reviewer.py`** — 6-Layer Anti-Repetition Engine + **2-Layer Pre-Send Chat Reviewer** (`0` tokens when idle; `~150` tokens right before a real send): English-first opener (never guesses Tagalog from `"Philippines"` in Page name), strict Tagalog mirroring (only if forwarder wrote Tagalog), **ZERO Chinese outbound** on FB/Alibaba, *"Never Argue, Just Note & Flag"*, no repeating answered facts, Philippine Quezon City buyer identity, hard `<= 52w`, hard reject on `"HC"`, and context-aware Layer-2 enforcement of the `<= PHP 7,000/CBM` target & cargo inspection FAQ from Hermes Skills / Obsidian Playbook.
 - **`llm_client.py`** — `qwen3.8-flash` (`enable_thinking=False`) client for structured JSON quote extraction (Air/LCL/FCL + Step 4 warehouses + bilingual EN/ZH translation) and bounded 3-attempt unique Answer-First reply generation (`generate_unique_reply_with_meta`).
 - **`vision_ocr.py`** & **`attachments.py`** — Multimodal image rate-card transcription (`qwen3.8-flash` / `qwen-vl-plus` fallback) for `.png/.jpg/.jpeg/.webp` plus `pdfplumber` / `openpyxl` / `xlrd` / CSV extractors.
 - **`state_machine.py`** — Compliance scoring (`0–100`), Green/Yellow/Red flagging, Step 4 state transitions, cross-channel SQLite duplicate detection (`find_duplicate_contacted_forwarder`), and automatic Telegram completion notifications.
 - **`discovery.py`** — Serper Google Search + Google Maps + Facebook Pages/Groups + Alibaba + DuckDuckGo zero-API fallback + `_is_junk_article` blog filter + Playwright contact crawler.
 - **`telegram_bot.py`** & **`api/export.py`** — `send_telegram_message`, `send_telegram_document`, `notify_forwarder_completed`, and `POST /api/export/telegram-digest` (1-screen summary + color-coded `.xlsx` attachment).
-- **`exporter.py`**, **`email_engine.py`**, **`scheduler.py`** — Color-coded 2-tab Excel workbook (`Active Forwarder Comparison` + `Excluded or Disqualified` audit sheet, `Source Channel`, `Quote Evidence / Source`, `"DDP to Baesa QC"`, removed `"Free Inspection"`), bilingual SMTP/IMAP engine, and APScheduler polling.
+- **`exporter.py`**, **`email_engine.py`**, **`scheduler.py`** — Color-coded 2-tab Excel workbook (`Active Forwarder Comparison` + `Excluded or Disqualified` audit sheet, `Source Channel`, `LCL vs 7K Target`, `Cargo Inspection` free/paid-quote notes, `Quote Evidence / Source`, `"DDP to Baesa QC"`), bilingual SMTP/IMAP engine, and APScheduler polling.
 - **`database.py`** — Zero-data-loss SQLite auto-migrations (`google_rating`, `maps_address`, `fcl_*`, `fb_page_id`, `fb_thread_id`, `service_modes`, `fb_verified_freight`, `nudge_count`).
 
 ### D. Web Dashboard (`frontend/src/pages/` — `http://127.0.0.1:8000`)

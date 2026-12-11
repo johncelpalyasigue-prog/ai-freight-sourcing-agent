@@ -135,6 +135,9 @@ export interface AppSettings {
   search_provider: string;
   search_api_key: string;
   automation_paused: boolean;
+  fb_enabled?: boolean;
+  alibaba_enabled?: boolean;
+  channel_mode?: "both" | "fb_only" | "alibaba_only" | "paused";
   dry_run_mode: boolean;
   daily_email_limit: number;
   max_followups: number;
@@ -148,6 +151,9 @@ export interface DashboardStats {
   emails_sent_today: number;
   daily_email_limit: number;
   automation_paused: boolean;
+  fb_enabled?: boolean;
+  alibaba_enabled?: boolean;
+  channel_mode?: "both" | "fb_only" | "alibaba_only" | "paused";
   dry_run_mode: boolean;
   avg_compliance_score: number;
   complete_count: number;
@@ -237,8 +243,13 @@ export const api = {
   testLlm: () => request<{ ok: boolean; model?: string; reply?: string; error?: string }>("/api/settings/test-llm", { method: "POST" }),
   testEmail: () => request<{ ok: boolean; smtp_ok?: boolean; imap_ok?: boolean; error?: string }>("/api/settings/test-email", { method: "POST" }),
   testTelegram: () => request<{ ok: boolean; error?: string }>("/api/settings/test-telegram", { method: "POST" }),
-  pauseScheduler: () => request<{ automation_paused: boolean }>("/api/scheduler/pause", { method: "POST" }),
-  resumeScheduler: () => request<{ automation_paused: boolean }>("/api/scheduler/resume", { method: "POST" }),
+  pauseScheduler: () => request<{ automation_paused: boolean; channel_mode?: string }>("/api/scheduler/pause", { method: "POST" }),
+  resumeScheduler: () => request<{ automation_paused: boolean; channel_mode?: string }>("/api/scheduler/resume", { method: "POST" }),
+  setChannelMode: (mode: "both" | "fb_only" | "alibaba_only" | "paused") =>
+    request<{ automation_paused: boolean; fb_enabled: boolean; alibaba_enabled: boolean; channel_mode: string }>(
+      "/api/scheduler/channel-mode",
+      { method: "POST", body: JSON.stringify({ mode }) }
+    ),
   pollNow: () => request<{ replies_processed: number; outreach_sent: number; followups_sent: number }>("/api/scheduler/poll-now", { method: "POST" }),
 
   getActiveCampaign: () => request<Campaign>("/api/campaigns/active"),
