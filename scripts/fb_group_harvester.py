@@ -270,7 +270,7 @@ def run_harvester(
     dry_run: bool,
 ) -> dict[str, Any]:
     run_id = f"fbharv-{datetime.now().strftime('%Y%m%d-%H%M%S')}"
-    paused, p_src = is_automation_paused(api_base)
+    paused, p_src = is_automation_paused(api_base, channel="facebook")
     if paused and not dry_run:
         log_live(f"Global Pause active ({p_src}). Skipping live harvester run.")
         return {"run_id": run_id, "status": "paused_global", "forwarders_saved": 0}

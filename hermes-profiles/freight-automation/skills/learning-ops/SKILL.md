@@ -26,4 +26,4 @@ Use `.\backend\.venv\Scripts\python.exe scripts\daily_learning_digest.py`:
 ## Rules
 - Never auto-approve pending suggestions without user confirmation.
 - Every approved rule takes effect **live on the next reply** (no backend restart needed).
-- Hard locks still override any rule: NEVER mention `"HC"` (allow `"40HC"`), NEVER ask `"cargo inspection"`, ZERO Chinese outbound on FB/Alibaba.
+- Hard Python locks cover only technical/security invariants (`No HC`, allow `40HC`, ZERO Chinese outbound on FB/Alibaba). Business & negotiation rules (`<= PHP 7,000/CBM` target, cargo inspection service/fee & open-box photo/video FAQ) live in Skills + `docs/Learned Playbook.md` so they stay context-aware and editable.

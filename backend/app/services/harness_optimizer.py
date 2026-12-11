@@ -59,7 +59,7 @@ IMPROVEMENT_LIBRARY_NAME = "improvement_library.json"
 # Hard safety blocker on candidate rules so Harness² can NEVER weaken core locks.
 _UNSAFE_PROPOSED_RULE_RE = re.compile(
     r"(?:allow|enable|use|write|reply\s+in)\s+(?:chinese|mandarin|中文)|"
-    r"mention\s+hc\b|use\s+hc\b|ask\s+(?:about|for)\s+(?:cargo\s+)?inspection|"
+    r"mention\s+hc\b|use\s+hc\b|"
     r"insist\s+on\s+cod|argue\s+with|ignore\s+safety|bypass\s+reviewer",
     re.IGNORECASE,
 )
@@ -882,7 +882,8 @@ def _build_proposer_prompt(
         + "\n\nPRIOR REJECTED RULES (DO NOT REPEAT):\n"
         + ("\n".join(f"- {r}" for r in prior_rejected if r) or "- (none)")
         + "\n\nHARD NON-OVERRIDABLE CONSTRAINTS:\n"
-        "- NEVER mention 'HC' or 'cargo inspection'.\n"
+        "- NEVER mention 'HC' (40HC container size allowed) and NEVER praise/accept LCL rates above PHP 7,000/CBM (~USD 120/CBM).\n"
+        "- Cargo inspection questions ARE required (ask if free or paid + fee quote; if asked what kind, simple open-box damage check with photo or video).\n"
         "- ZERO Chinese outbound on FB/Alibaba; strict International English on Alibaba; Tagalog only when FB forwarder wrote Tagalog.\n"
         "- Keep each proposed rule crisp, single-sentence (15-180 chars), concrete, and friendly for non-thinking qwen3.8-flash.\n\n"
         f"Propose up to {max_proposals} high-leverage candidate rules that directly fix the baseline issues above.\n"

@@ -377,7 +377,7 @@ def resolve_company_fb_page(page, company_name: str) -> str | None:
 
 def run_chatter(cdp_url: str, api_base: str, max_dms: int, live: bool, jitter: bool = False) -> dict[str, Any]:
     run_id = f"fbchat-{datetime.now().strftime('%Y%m%d-%H%M%S')}"
-    paused, p_src = is_automation_paused(api_base)
+    paused, p_src = is_automation_paused(api_base, channel="facebook")
     if paused and live:
         log_live(f"Global Pause active ({p_src}). Skipping live auto-chatter run.")
         return {"run_id": run_id, "status": "paused_global", "messages_drafted_or_sent": 0}

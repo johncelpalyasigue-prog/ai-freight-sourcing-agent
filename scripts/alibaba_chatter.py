@@ -52,7 +52,7 @@ def log_live(msg: str) -> None:
 
 
 def run_chatter(cdp_url: str, api_base: str, max_dms: int, live: bool, daily_cap: int | None = None) -> dict[str, Any]:
-    paused, p_src = is_automation_paused(api_base)
+    paused, p_src = is_automation_paused(api_base, channel="alibaba")
     if paused and live:
         log_live(f"Global Pause active ({p_src}). Skipping live Alibaba chatter.")
         return {"status": "paused_global", "sent": 0}
@@ -263,7 +263,7 @@ def is_alibaba_followup_eligible(fwd: dict[str, Any], nudged_ids: set[int], now_
 
 def run_alibaba_followup(cdp_url: str, api_base: str, live: bool, min_hours: float = 4.0) -> dict[str, Any]:
     """Sends AT MOST 1 polite pure-English follow-up to a silent Alibaba supplier (>= 4h after opener)."""
-    paused, _ = is_automation_paused(api_base)
+    paused, _ = is_automation_paused(api_base, channel="alibaba")
     if paused and live:
         return {"status": "paused_global", "sent": 0}
 
@@ -354,7 +354,7 @@ def run_alibaba_followup(cdp_url: str, api_base: str, live: bool, min_hours: flo
 
 def run_alibaba_enrich(cdp_url: str, api_base: str, live: bool) -> dict[str, Any]:
     """Productive idle browse: visits 1 un-enriched Alibaba lead profile to extract Email/WhatsApp/WeChat."""
-    paused, _ = is_automation_paused(api_base)
+    paused, _ = is_automation_paused(api_base, channel="alibaba")
     if paused and live:
         return {"status": "paused_global", "enriched": 0}
 

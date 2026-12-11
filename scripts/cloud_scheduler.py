@@ -8,6 +8,7 @@ Portable Autopilot Scheduler & Telegram Boss Bot (Windows Other-PC & Railway Clo
 """
 from __future__ import annotations
 
+import argparse
 import json
 import os
 import re
@@ -23,6 +24,7 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 import httpx
+from fb_safety import is_automation_paused
 try:
     from dotenv import load_dotenv
 except ImportError:
@@ -30,6 +32,15 @@ except ImportError:
 
 from apscheduler.schedulers.background import BackgroundScheduler
 from apscheduler.triggers.cron import CronTrigger
+
+try:
+    from star_office_sync import report_job_end as _office_job_end, report_job_start as _office_job_start
+except Exception:
+    def _office_job_start(job_name: str, **kwargs):
+        return None
+
+    def _office_job_end(job_name: str, **kwargs):
+        return None
 
 ROOT = Path(__file__).resolve().parents[1]
 if load_dotenv is not None:
@@ -127,6 +138,7 @@ def _subproc_run(cmd: list[str], timeout_s: int) -> subprocess.CompletedProcess[
 
 def _run_cmd(job_name: str, cmd: list[str], scheduler: BackgroundScheduler, timeout_s: int = 600) -> subprocess.CompletedProcess[str]:
     print(f"[{datetime.now(TZ).strftime('%H:%M:%S')}] [AUTOPILOT] Running {job_name} ...", flush=True)
+    _office_job_start(job_name)
     try:
         res = _subproc_run(cmd, timeout_s)
         status = "ok" if res.returncode == 0 else "error"
@@ -134,6 +146,7 @@ def _run_cmd(job_name: str, cmd: list[str], scheduler: BackgroundScheduler, time
     except Exception as exc:
         res = subprocess.CompletedProcess(cmd, 1, "", str(exc))
         status, err = "error", str(exc)
+    _office_job_end(job_name, error=err)
     with _LOCK:
         _JOB_STATE[job_name] = {
             "last_run_at": datetime.now(TZ).isoformat(),
@@ -145,7 +158,22 @@ def _run_cmd(job_name: str, cmd: list[str], scheduler: BackgroundScheduler, time
 
 
 def make_jobs(scheduler: BackgroundScheduler) -> None:
+    def _skip_if_channel_paused(channel: str, job_name: str) -> bool:
+        paused, src = is_automation_paused(API_BASE, channel=channel)
+        if paused:
+            with _LOCK:
+                _JOB_STATE[job_name] = {
+                    "last_run_at": datetime.now(TZ).isoformat(),
+                    "last_status": f"skipped ({src})",
+                    "last_error": None,
+                }
+            _write_schedule_snapshot(scheduler)
+            return True
+        return False
+
     def fb_harvest():
+        if _skip_if_channel_paused("facebook", "freight-morning-harvest"):
+            return
         res = _run_cmd(
             "freight-morning-harvest",
             [PY, str(ROOT / "scripts" / "fb_group_harvester.py"), "--cdp", "http://127.0.0.1:9222", "--api", API_BASE, "--max-leads", "10", "--live"],
@@ -156,6 +184,8 @@ def make_jobs(scheduler: BackgroundScheduler) -> None:
             _send_tg(f"FB Search: nakahanap ng {len(saved)} bagong forwarders:\n" + "\n".join(f"• {n.strip()}" for n in saved[:8]))
 
     def fb_autochat():
+        if _skip_if_channel_paused("facebook", "freight-fb-autochat"):
+            return
         res = _run_cmd(
             "freight-fb-autochat",
             [PY, str(ROOT / "scripts" / "fb_auto_chatter.py"), "--cdp", "http://127.0.0.1:9222", "--api", API_BASE, "--max-dms", "3", "--live", "--jitter"],
@@ -166,6 +196,8 @@ def make_jobs(scheduler: BackgroundScheduler) -> None:
             _send_tg("FB Outreach: na-message na sina:\n" + "\n".join(f"• {n.strip()}" for n in sent[:6]))
 
     def fb_watcher():
+        if _skip_if_channel_paused("facebook", "freight-messenger-watcher"):
+            return
         res = _run_cmd(
             "freight-messenger-watcher",
             [PY, str(ROOT / "scripts" / "fb_messenger_watcher.py"), "--cdp", "http://127.0.0.1:9222", "--api", API_BASE, "--max-replies", "35", "--live"],
@@ -176,6 +208,8 @@ def make_jobs(scheduler: BackgroundScheduler) -> None:
             _subproc_run([PY, str(ROOT / "scripts" / "idle_worker.py"), "--channel", "facebook", "--api", API_BASE, "--live"], 300)
 
     def fb_organic():
+        if _skip_if_channel_paused("facebook", "freight-fb-organic"):
+            return
         _run_cmd(
             "freight-fb-organic",
             [PY, str(ROOT / "scripts" / "fb_organic_activity.py"), "--cdp", "http://127.0.0.1:9222", "--jitter"],
@@ -183,6 +217,8 @@ def make_jobs(scheduler: BackgroundScheduler) -> None:
         )
 
     def ali_harvest():
+        if _skip_if_channel_paused("alibaba", "freight-alibaba-harvest"):
+            return
         res = _run_cmd(
             "freight-alibaba-harvest",
             [PY, str(ROOT / "scripts" / "alibaba_harvester.py"), "--cdp", "http://127.0.0.1:9223", "--api", API_BASE, "--max-leads", "8", "--live"],
@@ -193,6 +229,8 @@ def make_jobs(scheduler: BackgroundScheduler) -> None:
             _send_tg(f"Alibaba Search: nakahanap ng {len(saved)} bagong forwarders:\n" + "\n".join(f"• {n.strip()}" for n in saved[:8]))
 
     def ali_autochat():
+        if _skip_if_channel_paused("alibaba", "freight-alibaba-autochat"):
+            return
         res = _run_cmd(
             "freight-alibaba-autochat",
             [PY, str(ROOT / "scripts" / "alibaba_chatter.py"), "--cdp", "http://127.0.0.1:9223", "--api", API_BASE, "--max-dms", "2", "--live"],
@@ -203,6 +241,8 @@ def make_jobs(scheduler: BackgroundScheduler) -> None:
             _send_tg("Alibaba Outreach: na-message na sina:\n" + "\n".join(f"• {n.strip()}" for n in sent[:6]))
 
     def ali_watcher():
+        if _skip_if_channel_paused("alibaba", "freight-alibaba-watcher"):
+            return
         res = _run_cmd(
             "freight-alibaba-watcher",
             [PY, str(ROOT / "scripts" / "alibaba_watcher.py"), "--cdp", "http://127.0.0.1:9223", "--api", API_BASE, "--max-replies", "20", "--live", "--jitter"],
@@ -318,16 +358,43 @@ def _ask_qwen_boss_reply(user_question: str, status_snapshot: str) -> str:
     return status_snapshot or "Aktibo ang FreightAgent PH! Mag-chat ng 'update', 'excel', 'pause', o 'resume'."
 
 
+def _post_channel_mode(payload: dict[str, Any]) -> None:
+    httpx.post(f"{API_BASE}/api/scheduler/channel-mode", json=payload, timeout=10, trust_env=False)
+
+
 def _handle_telegram_text(text: str) -> str:
     low = (text or "").strip().lower()
     if not low:
         return ""
+    # Independent per-channel controls (check BEFORE generic pause/resume!)
+    if any(k in low for k in ("fb only", "facebook only", "fb lang", "facebook lang", "run fb only")):
+        _post_channel_mode({"mode": "fb_only"})
+        return "🔵 Facebook Agent ONLY ang naka-ON ngayon (naka-pause muna ang Alibaba)."
+    if any(k in low for k in ("alibaba only", "alibaba lang", "taobao only", "taobao lang", "run alibaba only")):
+        _post_channel_mode({"mode": "alibaba_only"})
+        return "🟠 Alibaba Agent ONLY ang naka-ON ngayon (naka-pause muna ang Facebook)."
+    if any(k in low for k in ("run both", "both agents", "both channels", "fb and alibaba", "fb + alibaba", "pareho")) or low == "both":
+        _post_channel_mode({"mode": "both"})
+        return "🟢 Parehong Facebook at Alibaba autopilot ang tumatakbo ngayon!"
+    if any(k in low for k in ("pause fb", "pause facebook", "tigil fb", "stop fb")):
+        _post_channel_mode({"fb_enabled": False})
+        return "⏸️ Naka-PAUSE muna ang Facebook agent (tuloy ang Alibaba kung naka-ON)."
+    if any(k in low for k in ("pause alibaba", "pause taobao", "tigil alibaba", "tigil taobao", "stop alibaba")):
+        _post_channel_mode({"alibaba_enabled": False})
+        return "⏸️ Naka-PAUSE muna ang Alibaba agent (tuloy ang Facebook kung naka-ON)."
+    if any(k in low for k in ("resume fb", "resume facebook", "tuloy fb", "start fb")):
+        _post_channel_mode({"fb_enabled": True})
+        return "▶️ Naka-ON na ulit ang Facebook agent!"
+    if any(k in low for k in ("resume alibaba", "resume taobao", "tuloy alibaba", "tuloy taobao", "start alibaba")):
+        _post_channel_mode({"alibaba_enabled": True})
+        return "▶️ Naka-ON na ulit ang Alibaba agent!"
+
     if any(k in low for k in ("pause", "tigil", "stop bot")):
         httpx.post(f"{API_BASE}/api/scheduler/pause", timeout=10, trust_env=False)
-        return "⏸️ Naka-PAUSE na muna ang FB at Alibaba automation. Sabihan mo lang ako ng 'resume' pag itutuloy na."
+        return "⏸️ Naka-PAUSE na muna ang FB at Alibaba automation. Sabihan mo lang ako ng 'resume', 'fb only', o 'alibaba only' pag itutuloy na."
     if any(k in low for k in ("resume", "tuloy", "start bot")):
         httpx.post(f"{API_BASE}/api/scheduler/resume", timeout=10, trust_env=False)
-        return "▶️ Tuloy na ulit ang FB at Alibaba autopilot!"
+        return "▶️ Tuloy na ulit ang autopilot!"
     if any(k in low for k in ("excel", "export", "xlsx", "digest")):
         httpx.post(f"{API_BASE}/api/export/telegram-digest", timeout=30, trust_env=False)
         return "📊 Pinadala ko na ang latest Excel comparison report!"
@@ -408,6 +475,15 @@ def _telegram_poll_loop(stop_evt: threading.Event) -> None:
 
 
 def main() -> None:
+    parser = argparse.ArgumentParser(description="FreightAgent PH Portable Autopilot Scheduler")
+    parser.add_argument(
+        "--channel",
+        choices=["both", "fb", "alibaba"],
+        default=None,
+        help="Optional startup channel mode override (syncs DB + offline channel flags on launch).",
+    )
+    args = parser.parse_args()
+
     for _ in range(40):
         try:
             r = httpx.get(f"{API_BASE}/api/health", timeout=3.0, trust_env=False)
@@ -416,6 +492,14 @@ def main() -> None:
         except Exception:
             pass
         time.sleep(1.5)
+
+    if args.channel:
+        mode_map = {"both": "both", "fb": "fb_only", "alibaba": "alibaba_only"}
+        try:
+            _post_channel_mode({"mode": mode_map[args.channel]})
+            print(f"[AUTOPILOT] Applied startup channel mode: {mode_map[args.channel]}", flush=True)
+        except Exception as exc:
+            print(f"[AUTOPILOT] Warning: could not sync startup channel mode: {exc}", flush=True)
 
     scheduler = BackgroundScheduler(
         timezone=TZ,

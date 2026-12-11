@@ -77,7 +77,8 @@ def compute_quote_score_and_flags(quote: Quote) -> tuple[int, dict[str, str], li
         missing_stage1.append("containers_per_week")
         missing_stage1.append("transit_days")
 
-    # 5. Free Inspection (optional bonus if volunteered; NOT required or asked in outreach)
+    # 5. Cargo Inspection Service & Fee (+10 Free / +5 Paid-to-quote / 0 No; REQUIRED Stage-1 ask)
+    # Collect forwarder either way: Free = include, Paid = note fee quote for boss decision, No = flag Red.
     if quote.free_inspection_status == "yes":
         score += 10
         flags["free_inspection"] = "green"
@@ -87,7 +88,8 @@ def compute_quote_score_and_flags(quote: Quote) -> tuple[int, dict[str, str], li
     elif quote.free_inspection_status == "no":
         flags["free_inspection"] = "red"
     else:
-        flags["free_inspection"] = "optional"
+        flags["free_inspection"] = "missing"
+        missing_stage1.append("free_inspection_status")
 
     # 6. Fragile Tape Labeling (+10)
     if quote.fragile_tape_status == "yes":
@@ -134,12 +136,23 @@ def compute_quote_score_and_flags(quote: Quote) -> tuple[int, dict[str, str], li
     else:
         flags["warehouses"] = "missing"
 
-    # 9. Alibaba / DDP Risk Guard (Low-Ball Bait Rate & Off-Platform Wire Warning)
+    # 9. LCL Price vs Boss Target (<= PHP 7,000/CBM, ~USD 120/CBM, ~RMB 860/CBM)
+    lcl_target_flag, _ = evaluate_lcl_vs_target(quote)
+    if lcl_target_flag != "missing":
+        flags["lcl_price_target"] = lcl_target_flag
+
+    # 10. Alibaba / DDP Risk Guard (Low-Ball Bait Rate & Off-Platform Wire Warning)
     scam_flag = detect_quote_scam_risk(quote)
     if scam_flag != "none":
         flags["scam_risk"] = scam_flag
 
     return min(score, 100), flags, missing_stage1, missing_stage2
+
+
+# Boss LCL Sea DDP target benchmark: currently paying PHP 7,000/CBM; seek <= PHP 7,000/CBM
+LCL_TARGET_PHP = 7000.0
+LCL_TARGET_USD = 120.0
+LCL_TARGET_RMB = 860.0
 
 
 def _parse_first_float(val: str | None) -> float | None:
@@ -152,6 +165,69 @@ def _parse_first_float(val: str | None) -> float | None:
         return float(m.group(0).replace(",", ""))
     except ValueError:
         return None
+
+
+def _parse_lowest_rate_float(val: str | None) -> float | None:
+    """Extracts the lowest plausible price number from tiered rate strings (ignoring tiny CBM tier numbers like '1-5cbm')."""
+    if not val:
+        return None
+    cleaned = re.sub(r"\b\d+(?:\.\d+)?\s*[-~–]\s*\d+(?:\.\d+)?\s*cbm\b", " ", str(val), flags=re.IGNORECASE)
+    cleaned = re.sub(r"\b\d+(?:\.\d+)?\s*cbm\b", " ", cleaned, flags=re.IGNORECASE)
+    nums: list[float] = []
+    for m in re.finditer(r"\d+(?:,\d{3})*(?:\.\d+)?", cleaned):
+        try:
+            v = float(m.group(0).replace(",", ""))
+            if v > 0:
+                nums.append(v)
+        except ValueError:
+            continue
+    return min(nums) if nums else _parse_first_float(val)
+
+
+def evaluate_lcl_vs_target(quote: Quote) -> tuple[str, str | None]:
+    """
+    Compares LCL Sea DDP rate against Boss's PHP 7,000/CBM (~USD 120 / ~RMB 860) ceiling:
+    - 'green': <= target (<= PHP 7,000 / <= USD 120 / <= RMB 860)
+    - 'yellow': within ~10% above target (negotiable down to <= PHP 7,000)
+    - 'red': significantly above target (> PHP 7,700 / > USD 132 / > RMB 950) — must push back, never praise
+    - 'missing': no parseable LCL rate/currency
+    """
+    raw_rate = getattr(quote, "lcl_rate_per_cbm", None)
+    if not raw_rate:
+        return "missing", None
+    lcl_val = _parse_lowest_rate_float(raw_rate)
+    if lcl_val is None or lcl_val <= 0:
+        return "missing", None
+
+    cur = (getattr(quote, "lcl_currency", None) or "").strip().upper()
+    raw_up = str(raw_rate).upper()
+    if not cur:
+        if "USD" in raw_up or "$" in raw_up:
+            cur = "USD"
+        elif "RMB" in raw_up or "CNY" in raw_up or "¥" in raw_up or "￥" in raw_up:
+            cur = "RMB"
+        elif "PHP" in raw_up or "₱" in raw_up or lcl_val >= 2000:
+            cur = "PHP"
+
+    if cur == "PHP":
+        if lcl_val <= LCL_TARGET_PHP:
+            return "green", f"Within PHP {int(LCL_TARGET_PHP):,}/CBM target"
+        if lcl_val <= LCL_TARGET_PHP * 1.10:
+            return "yellow", f"Slightly above PHP {int(LCL_TARGET_PHP):,}/CBM target — negotiate <= 7,000"
+        return "red", f"Over PHP {int(LCL_TARGET_PHP):,}/CBM target (PHP {lcl_val:,.0f}/CBM) — push back"
+    if cur == "USD":
+        if lcl_val <= LCL_TARGET_USD:
+            return "green", f"Within ~PHP 7,000 (USD {int(LCL_TARGET_USD)}/CBM) target"
+        if lcl_val <= LCL_TARGET_USD * 1.10:
+            return "yellow", f"Slightly above USD {int(LCL_TARGET_USD)}/CBM (~PHP 7,000) target — negotiate lower"
+        return "red", f"Over target (USD {lcl_val:,.1f}/CBM vs ~USD {int(LCL_TARGET_USD)} / PHP 7,000) — push back"
+    if cur in ("RMB", "CNY"):
+        if lcl_val <= LCL_TARGET_RMB:
+            return "green", f"Within ~PHP 7,000 (RMB {int(LCL_TARGET_RMB)}/CBM) target"
+        if lcl_val <= LCL_TARGET_RMB * 1.10:
+            return "yellow", f"Slightly above RMB {int(LCL_TARGET_RMB)}/CBM (~PHP 7,000) target — negotiate lower"
+        return "red", f"Over target (RMB {lcl_val:,.0f}/CBM vs ~RMB {int(LCL_TARGET_RMB)} / PHP 7,000) — push back"
+    return "missing", None
 
 
 def detect_quote_scam_risk(quote: Quote) -> str:
@@ -632,6 +708,19 @@ async def generate_assisted_draft(
 
     meta: dict[str, Any] = {"style_used": None, "similarity_score": None, "attempts": None}
 
+    # Inject live over-target LCL price negotiation cue whenever their LCL quote exceeds PHP 7,000/CBM (~USD 120/CBM)
+    lcl_target_flag, lcl_target_note = evaluate_lcl_vs_target(quote)
+    draft_extra_rules: list[str] = []
+    if lcl_target_flag in ("yellow", "red") and quote.lcl_rate_per_cbm:
+        cur_txt = f"{quote.lcl_currency or ''} {quote.lcl_rate_per_cbm}".strip()
+        draft_extra_rules.append(
+            f"OVER-TARGET LCL QUOTE ({cur_txt}/CBM): This is ABOVE our PHP 7,000/CBM (~USD 120/CBM / ~RMB 860/CBM) target. "
+            f"NEVER say 'sounds fair', 'looks good', or accept this price. Politely mention we currently pay PHP 7,000/CBM (~USD 120/CBM) "
+            f"and are looking for PHP 7,000/CBM or lower for recurring orders, and ask if they can give a lower rate."
+        )
+
+    need_inspection_first = is_chat_channel and ("free_inspection_status" in missing_s1)
+
     if stage_override == "nudge_48h":
         stage = "nudge_48h"
         language = fb_reply_lang if is_chat_channel else (forwarder.detected_language or "en")
@@ -669,15 +758,17 @@ async def generate_assisted_draft(
                 recent_outbound_samples=recent_outbound,
                 thread_history=thread_history,
                 opening_mode="short_2step",
+                extra_rules=draft_extra_rules or None,
             )
             text = meta["text"]
         else:
             stage = "initial_bilingual"
             language = "bilingual"
             subject, text = build_initial_bilingual_outreach(campaign, forwarder, settings.sender_name)
-    elif forwarder.state == ForwarderState.REQUESTING_WAREHOUSE_DETAILS or (
-        _stage1_has_meaningful_quote(quote) and missing_s2
-    ):
+    elif (
+        forwarder.state == ForwarderState.REQUESTING_WAREHOUSE_DETAILS
+        or (_stage1_has_meaningful_quote(quote) and missing_s2)
+    ) and not need_inspection_first:
         stage = "stage2_warehouse"
         language = fb_reply_lang if is_chat_channel else (forwarder.detected_language or "bilingual")
         subject = f"Re: {forwarder.email_thread_subject or 'China-PH Freight Quote'}"
@@ -691,6 +782,7 @@ async def generate_assisted_draft(
             channel=channel,
             recent_outbound_samples=recent_outbound,
             thread_history=thread_history,
+            extra_rules=draft_extra_rules or None,
         )
         text = meta["text"]
     else:
@@ -707,6 +799,7 @@ async def generate_assisted_draft(
             channel=channel,
             recent_outbound_samples=recent_outbound,
             thread_history=thread_history,
+            extra_rules=draft_extra_rules or None,
         )
         text = meta["text"]
 

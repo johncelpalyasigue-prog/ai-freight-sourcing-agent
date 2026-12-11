@@ -37,7 +37,7 @@ def _split_auto_zones(raw: str) -> tuple[str, str, str]:
     return raw[: mb.start()], raw[mb.end() : me.start()], raw[me.end() :]
 
 _FORBIDDEN_RULE_RE = re.compile(
-    r"(?<![0-9a-z])hc(?![0-9a-z])|cargo\s+inspection|free\s+inspection|验货",
+    r"(?<![0-9a-z])hc(?![0-9a-z])",
     re.IGNORECASE,
 )
 

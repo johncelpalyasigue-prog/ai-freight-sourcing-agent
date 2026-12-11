@@ -12,6 +12,8 @@ import httpx
 
 ROOT = Path(__file__).resolve().parents[1]
 PAUSE_FLAG_FILE = ROOT / "data" / "automation_paused.flag"
+FB_PAUSE_FLAG_FILE = ROOT / "data" / "fb_paused.flag"
+ALIBABA_PAUSE_FLAG_FILE = ROOT / "data" / "alibaba_paused.flag"
 
 _AIRLINE_OR_WRONG_COUNTRY_CUES = (
     "china airlines", "air china", "philippine airlines", "cebu pacific", "cathay pacific",
@@ -231,13 +233,15 @@ _ARGUMENTATIVE_RE = re.compile(
 
 
 # BOSS RULE (2026-12-07): the agent's ONLY job is to pull rates — it must never volunteer
-# our cargo specs (per-carton/per-piece weight, dimensions, unit value, photos, packing list).
-# Echoing THEIR numbers back ("your 1 CBM minimum", "USD 136.9/CBM") stays allowed.
+# our cargo specs (per-carton/per-piece weight, dimensions, unit value, product photos, packing list).
+# Echoing THEIR numbers back ("your 1 CBM minimum", "USD 120/CBM") and asking THEM to take/send
+# open-box cargo inspection photos or video stay allowed.
 _SELF_CARGO_SPECS_RE = re.compile(
     r"(?:"
     r"\b(?:our|we|approx(?:imately)?|roughly|around|about|each|per|total)\s+(?:have|use|run|are|is|ship)?\s*\d+(?:[.,]\d+)?(?:\s*[-–]\s*\d+(?:[.,]\d+)?)?\s*(?:kgs?|kilograms?|grams?|cms?|centimeters?|inches|inch|cbm|m3)\b"
     r"|\b\d+(?:[.,]\d+)?\s*(?:kgs?|kilograms?|cms?|centimeters?|inches|inch)\b"
-    r"|\b(?:send|share|provide|attach|forward|get)\b[^.?]{0,50}\b(?:photos?|pictures?|pics?|weight|dims?|dimensions?|packing\s+(?:list|details?)|carton\s+details?|product\s+link|specs?)\b"
+    r"|\b(?:send|share|provide|attach|forward|get)\b[^.?]{0,50}\b(?:weight|dims?|dimensions?|packing\s+(?:list|details?)|carton\s+details?|product\s+link|specs?)\b"
+    r"|\b(?:i|we)(?:'ll|\s+(?:will|can|could|may|are\s+going\s+to))\s+(?:send|share|provide|attach|forward)\b[^.?]{0,40}\b(?:photos?|pictures?|pics?)\b"
     r"|\b(?:cartons?|boxes?|pieces?|items?|units?)\b[^.?]{0,25}\b(?:weigh|measure)\b"
     r"|\b(?:weighs?|measures?)\s+(?:about|around|approx\.?|approximately)?\s*\d"
     r")",
@@ -261,7 +265,8 @@ def validate_outbound_reply(reply_text: str, company_name: str, latest_inbound: 
     FINAL PYTHON SANITY GATE before sending ANY Facebook Messenger / Alibaba reply:
     - ZERO Chinese characters outbound (we are a Philippine buyer; always English or mirrored Taglish).
     - ZERO Tagalog words unless the forwarder THEMSELVES wrote Tagalog in latest_inbound.
-    - ZERO argumentative/wrong-identity phrases ('we insist', 'I am Chinese', 'HC', 'inspection').
+    - ZERO argumentative/wrong-identity phrases ('we insist', 'I am Chinese', 'HC').
+    - Business & negotiation rules (price target, cargo inspection) live in Skills + Obsidian Playbook.
     """
     txt = (reply_text or "").strip()
     if not txt or len(txt) < 4:
@@ -270,8 +275,6 @@ def validate_outbound_reply(reply_text: str, company_name: str, latest_inbound: 
     low = txt.lower()
     if _HC_WORD_RE.search(txt):
         return False, "forbidden_hc_mention"
-    if "inspect" in low or "验货" in txt:
-        return False, "forbidden_inspection_mention"
     if "subject:" in low or "create story" in low or "what's on your mind" in low:
         return False, "forbidden_artifact_text"
     if _ARGUMENTATIVE_RE.search(txt):
@@ -325,16 +328,40 @@ def is_irrelevant_fb_page(name: str, url: str = "", snippet: str = "") -> bool:
     return False
 
 
-def is_automation_paused(api_base: str | None = "http://127.0.0.1:8000", flag_path: Path = PAUSE_FLAG_FILE) -> tuple[bool, str]:
-    """Global Kill-Switch: checks local data/automation_paused.flag FIRST, then backend /api/settings."""
+def is_automation_paused(
+    api_base: str | None = "http://127.0.0.1:8000",
+    flag_path: Path = PAUSE_FLAG_FILE,
+    channel: str | None = None,
+) -> tuple[bool, str]:
+    """
+    Global + Per-Channel Kill-Switch:
+    - Checks local master data/automation_paused.flag first.
+    - When channel is 'facebook'/'fb' or 'alibaba', also checks data/fb_paused.flag or data/alibaba_paused.flag.
+    - Finally checks backend /api/settings (automation_paused, fb_enabled, alibaba_enabled).
+    """
     if flag_path.exists():
         return True, "local_pause_flag"
+    norm_ch = (channel or "").strip().lower()
+    if norm_ch in ("fb", "facebook"):
+        fb_flag = flag_path.parent / "fb_paused.flag" if flag_path != PAUSE_FLAG_FILE else FB_PAUSE_FLAG_FILE
+        if fb_flag.exists():
+            return True, "local_fb_pause_flag"
+    elif norm_ch in ("alibaba", "ali"):
+        ali_flag = flag_path.parent / "alibaba_paused.flag" if flag_path != PAUSE_FLAG_FILE else ALIBABA_PAUSE_FLAG_FILE
+        if ali_flag.exists():
+            return True, "local_alibaba_pause_flag"
     if api_base:
         try:
             with httpx.Client(timeout=3.5, trust_env=False) as c:
                 r = c.get(f"{api_base.rstrip('/')}/api/settings")
-                if r.status_code == 200 and r.json().get("automation_paused"):
-                    return True, "settings_automation_paused"
+                if r.status_code == 200:
+                    data = r.json()
+                    if data.get("automation_paused"):
+                        return True, "settings_automation_paused"
+                    if norm_ch in ("fb", "facebook") and data.get("fb_enabled") is False:
+                        return True, "settings_fb_disabled"
+                    if norm_ch in ("alibaba", "ali") and data.get("alibaba_enabled") is False:
+                        return True, "settings_alibaba_disabled"
         except Exception:
             pass
     return False, ""

@@ -341,7 +341,7 @@ def merge_alibaba_conversations(unread_items: list[dict[str, Any]], all_items: l
 
 
 def run_watcher(cdp_url: str, api_base: str, max_replies: int, live: bool) -> dict[str, Any]:
-    paused, p_src = is_automation_paused(api_base)
+    paused, p_src = is_automation_paused(api_base, channel="alibaba")
     if paused and live:
         log_live(f"Global Pause active ({p_src}). Skipping live Alibaba watcher.")
         return {"status": "paused_global", "replies": 0}

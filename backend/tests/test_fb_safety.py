@@ -65,7 +65,7 @@ def test_validate_outbound_blocks_chinese_unmirrored_tagalog_and_arguing():
     assert rev_ok2 and not rev_issues2
 
 
-def test_validate_outbound_blocks_hc_inspection_and_home_feed_artifacts():
+def test_validate_outbound_blocks_hc_price_praise_and_allows_inspection():
     ok_hc, r_hc = validate_outbound_reply(
         "Please deliver DDP to HC Warehouse.", "CargoBoss Philippines", "Sure"
     )
@@ -77,10 +77,28 @@ def test_validate_outbound_blocks_hc_inspection_and_home_feed_artifacts():
     )
     assert ok_40hc
 
-    ok_insp, r_insp = validate_outbound_reply(
-        "Do you offer free cargo inspection?", "CargoBoss Philippines", "Sure"
+    # Cargo inspection questions & open-box photo/video explanation MUST be allowed
+    ok_insp, _ = validate_outbound_reply(
+        "Do you offer cargo inspection at your China warehouse, and is it free or with a fee?",
+        "CargoBoss Philippines",
+        "Sure",
     )
-    assert not ok_insp and r_insp == "forbidden_inspection_mention"
+    assert ok_insp
+
+    ok_insp_faq, _ = validate_outbound_reply(
+        "Just open the box to check if the item is damaged and send photos or a short video if possible.",
+        "CargoBoss Philippines",
+        "What kind of inspection do you need?",
+    )
+    assert ok_insp_faq
+
+    # Pricing phrasing is skill/context-driven (not hard-regex-blocked in Python)
+    ok_cheap, _ = validate_outbound_reply(
+        "6,500 PHP/CBM is a good price. Do you also offer cargo inspection at your China warehouse?",
+        "Direct Line Logistics",
+        "Our LCL DDP to Manila is PHP 6,500/CBM",
+    )
+    assert ok_cheap
 
     ok_story, r_story = validate_outbound_reply(
         "Create story Jayvin Marabut", "CargoBoss Philippines", "Sure"

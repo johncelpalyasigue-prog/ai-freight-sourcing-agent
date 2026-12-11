@@ -60,9 +60,10 @@ def load_product_facts_from_skill(extra_rules: list[str] | None = None) -> str:
 
 
 STAGE1_LABELS = {
-    "lcl_rate_per_cbm": ("LCL sea rate per CBM", "海运散货(LCL)每立方米(CBM)价格"),
+    "lcl_rate_per_cbm": ("LCL sea rate per CBM (target PHP 7,000/CBM or below, ~USD 120/CBM)", "海运散货(LCL)每立方米(CBM)价格（目标7,000比索/约120美金或以下）"),
     "lcl_pro_rata_status": ("Pro-rata CBM pricing / minimum CBM rule", "是否按实际体积比例(Pro-rata)计费或最低起运CBM"),
     "air_rate_per_kg": ("Airfreight rate (actual weight vs. volumetric weight)", "空运价格（实重/泡重计费标准及除数）"),
+    "free_inspection_status": ("Cargo inspection service at China warehouse (whether free or with an inspection fee quote)", "中国仓库是否提供验货服务（免费还是收费，收费请报价）"),
     "containers_per_week": ("Number of containers shipped per week", "每周发往菲律宾的装柜数量/船期频率"),
     "transit_days": ("Estimated transit days (LCL sea & airfreight)", "海运LCL和空运预计时效（天数）"),
     "fragile_tape_status": ("Fragile tape / fragile sticker labeling", "是否可免费粘贴易碎标签/易碎胶带"),
@@ -112,7 +113,7 @@ Could you please provide the following details?
 1. LCL Sea Freight rate per CBM (and whether you charge pro-rata or your minimum CBM rule).
 2. Airfreight rate per kg (actual weight vs. volumetric weight divisor).
 3. How many containers you ship to the Philippines per week, and estimated transit days (LCL sea & airfreight).
-4. Do you provide fragile tape / fragile sticker labeling at your China warehouse?
+4. Do you offer cargo inspection service at your China warehouse (simple open-box damage check with photo/video — free or with a fee quote?) and fragile tape / fragile sticker labeling?
 5. Do you support DDP delivery to {campaign.ph_destination_name} ({campaign.ph_destination_address}) and delivery-first-before-payment (COD)?
 
 Once you share these details, we will request your China & Philippines warehouse addresses and contact person to proceed.
@@ -136,7 +137,7 @@ Best regards,
 1. 海运散货（LCL）每立方米（CBM）价格、是否按实际比例（Pro-rata）计费或最低起运CBM。
 2. 空运价格（每公斤价格及实重/泡重计费标准，如除5000或6000）。
 3. 贵司每周发往菲律宾的装柜数量（几条柜/周）以及海运、空运预计时效（天数）。
-4. 贵司中国仓库是否提供粘贴易碎胶带/易碎标签服务？
+4. 贵司中国仓库是否提供验货服务（开箱检查货物是否破损并拍照或拍视频，免费还是收费报价？）以及粘贴易碎胶带/易碎标签服务？
 5. 是否支持双清包税派送到 {campaign.ph_destination_name}，以及是否接受货到付款（先送货后付款）？
 
 收到以上报价与详情后，我们会进一步向您索取贵司中国仓库地址及菲律宾联系人/电话以便安排发货。
@@ -334,13 +335,16 @@ def _heuristic_extract_reply(reply_text: str, attachment_text: str, existing_quo
         if any_days:
             updates["lcl_transit_days"] = f"{any_days.group(1)} days"
 
-    # Free inspection
+    # Cargo inspection service & fee (free = include, paid = note fee quote for boss, no = red)
     if any(k in lower for k in ["free inspection", "免费验货", "免费检查"]):
         updates["free_inspection_status"] = "yes"
-    elif any(k in lower for k in ["inspection fee", "paid inspection", "验货收费", "收费验货"]):
+        updates["free_inspection_notes"] = "Free inspection included"
+    elif any(k in lower for k in ["inspection fee", "paid inspection", "charge for inspection", "extra fee for inspection", "验货收费", "收费验货", "验货费"]):
         updates["free_inspection_status"] = "paid"
-    elif any(k in lower for k in ["no inspection", "不提供验货"]):
+        updates["free_inspection_notes"] = "Paid inspection — request fee quote"
+    elif any(k in lower for k in ["no inspection", "don't inspect", "do not inspect", "no cargo inspection", "不提供验货", "不验货"]):
         updates["free_inspection_status"] = "no"
+        updates["free_inspection_notes"] = "No inspection service"
 
     # Fragile tape
     if any(k in lower for k in ["fragile tape", "fragile sticker", "易碎标签", "易碎胶带"]):
@@ -479,6 +483,7 @@ Return ONLY valid JSON with this exact schema:
 Rules:
 - Only populate fields actually mentioned in the new message or attachments (leave unmentioned fields null or "unknown").
 - Do NOT set hard_disqualify=true just because they decline COD or charge for inspection/fragile tape. Set hard_disqualify=true ONLY if they explicitly cannot ship China-to-Philippines DDP or explicitly refuse lighting fixtures.
+- For cargo inspection: if free, set free_inspection_status="yes" and free_inspection_notes="Free inspection included" (mention photo/video if they offer it). If paid, set free_inspection_status="paid" and record the exact fee or "Paid inspection — request fee quote" in free_inspection_notes so the buyer can decide whether to avail it. If not offered, set free_inspection_status="no".
 - Preserve exact addresses and phone numbers verbatim.
 - If the rep says to contact them directly for Philippines delivery (e.g. "contact me directly", "you can have Baesa contact me", "same contact"), populate BOTH china_contact_person/china_contact_number AND ph_contact_person/ph_contact_number using the rep's name and phone number (including from prior quote or image OCR).
 - If the forwarder explicitly states they do not give a separate local PH driver/agent phone number before shipment (e.g. "trucking company will contact you after goods arrive", "local colleague calls upon delivery"), set ph_contact_person to "Local delivery team (assigned on arrival)" and ph_contact_number to their china_contact_number (or "Provided upon arrival") so we stop asking.
@@ -630,7 +635,6 @@ async def generate_unique_reply_with_meta(
                     f"STRICT RULES:\n"
                     f"- MAX 28 WORDS. Pure International English ONLY (NO Tagalog 'po', NO Chinese, and NEVER abbreviate 'QC' alone — write 'Quezon City'!).\n"
                     f"- No bullet lists. No long explanations — text like a real human starting a chat!\n"
-                    f"- NEVER mention cargo inspection or checking.\n"
                     f"- NEVER mention the word 'HC' or 'HC Warehouse'.\n"
                     f"- NEVER use 'Dear ... Team', 'Best regards', or formal sign-offs.\n"
                     f"{neg_block}{retry_feedback}"
@@ -644,8 +648,8 @@ async def generate_unique_reply_with_meta(
                     f"Style & Language: {recipe['instruction']}\n"
                     f"Cargo: Unbranded lighting fixtures (non-hazmat: no batteries, liquids, or chemicals), China warehouse -> DDP to {campaign.ph_destination_name}.\n"
                     f"Ask naturally for:\n{rate_lines}\n"
-                    f"- Weekly departures & transit days, fragile tape/sticker labeling, DDP to {campaign.ph_destination_name}, and COD (delivery first before payment).\n"
-                    f"STRICT RULES: Under 95 words. NEVER mention cargo inspection or checking. NEVER use 'Dear ... Team' or email signatures.\n"
+                    f"- Weekly departures & transit days, cargo inspection service (free or with a fee?), fragile tape/sticker labeling, DDP to {campaign.ph_destination_name}, and COD (delivery first before payment).\n"
+                    f"STRICT RULES: Under 95 words. NEVER mention 'HC' or use 'Dear ... Team' or email signatures.\n"
                     f"{neg_block}{retry_feedback}"
                     f"Return ONLY the Messenger message text."
                 )
@@ -655,7 +659,7 @@ async def generate_unique_reply_with_meta(
                 f"Write ONE super short, polite 1-sentence Facebook Messenger follow-up bump (variation #{recipe['nonce']}-{attempt}) "
                 f"to freight forwarder '{forwarder.company_name}' who hasn't replied yet to our China-to-PH lighting fixtures DDP inquiry.\n"
                 f"Style & Language: {recipe['instruction']}\n"
-                f"Keep it under 22 words, warm and zero pressure. NEVER mention inspection or use 'Dear ... Team'.\n"
+                f"Keep it under 22 words, warm and zero pressure. NEVER mention 'HC' or use 'Dear ... Team'.\n"
                 f"{neg_block}{retry_feedback}"
                 f"Return ONLY the message text."
             )
@@ -674,7 +678,13 @@ async def generate_unique_reply_with_meta(
                     focused_items = focused_items[:2]
                 else:
                     rate_first = [it for it in focused_items if any(k in it.lower() for k in ("rate", "cbm", "airfreight", "价格", "空运", "海运"))]
-                    focused_items = rate_first[:2] if rate_first else focused_items[:1]
+                    insp_first = [it for it in focused_items if any(k in it.lower() for k in ("inspection", "验货"))]
+                    if rate_first:
+                        focused_items = rate_first[:2]
+                    elif insp_first:
+                        focused_items = insp_first[:1]
+                    else:
+                        focused_items = focused_items[:1]
             else:
                 random.shuffle(focused_items)
 
@@ -710,7 +720,8 @@ async def generate_unique_reply_with_meta(
                     "- NEVER say we are Chinese or located in China (we are a Philippine buyer in Quezon City).\n"
                     "- NEVER repeat or write the letters 'HC' anywhere in your reply (even if the forwarder wrote 'HC' — just say 'our warehouse in Baesa, Quezon City').\n"
                     "- NEVER invent or agree to payment days, deposits, or pricing terms not stated in OUR FACTS.\n"
-                    "- NEVER mention cargo inspection or checking.\n"
+                    "- LCL PRICE TARGET (<= PHP 7,000/CBM, ~USD 120/CBM, ~RMB 860/CBM): NEVER say 'sounds fair', 'good price', or accept a rate above PHP 7,000/CBM (~USD 120/CBM). If their LCL quote is above PHP 7,000/CBM (~USD 120/CBM), politely counter that we currently pay PHP 7,000/CBM (~USD 120/CBM) and are looking for PHP 7,000/CBM or below for recurring orders, and ask if they can lower it.\n"
+                    "- CARGO INSPECTION SERVICE & FAQ: Always ask if they offer cargo inspection at their China warehouse and whether it is free or has a fee (if paid, ask for the fee quote — still keep the forwarder either way). If they ask what kind of cargo inspection we need, reply simply: just open the box to check if the item is damaged and take photos (or a short video if they can offer video — photo or video is great).\n"
                     "- NEVER use 'Dear ... Team', 'Best regards', or formal sign-offs.\n"
                     f"{neg_block}{retry_feedback}"
                     "Return ONLY the message text."
@@ -722,10 +733,11 @@ async def generate_unique_reply_with_meta(
                     f"Write a short, polite, freshly paraphrased business email reply (variation #{recipe['nonce']}-{attempt}) in {target_lang} "
                     f"to freight forwarder '{forwarder.company_name}'.\n"
                     f"Context: Unbranded lighting fixtures (non-hazmat), China warehouse -> DDP to {campaign.ph_destination_name} ({campaign.ph_destination_address}).\n"
+                    f"Target LCL sea DDP benchmark: PHP 7,000/CBM or below (~USD 120/CBM). Never praise or accept rates above PHP 7,000/CBM. If asked what kind of cargo inspection, say simple open-box damage check with photo (or video if available).\n"
                     f"{thread_block}"
                     f"Goal: Acknowledge their reply and politely ask ONLY for these remaining items:\n"
                     + "\n".join(f"- {it}" for it in focused_items)
-                    + f"\nIf they asked for dimensions/weight/CBM, clarify that we have no fixed dimensions since it depends on the lighting fixture size per order, and ask for their standard per-kg/volumetric and per-CBM rates. NEVER mention cargo inspection or checking. Sign off as '{settings.sender_name}'.{neg_block}{retry_feedback} Return ONLY the email body."
+                    + f"\nIf they asked for dimensions/weight/CBM, clarify that we have no fixed dimensions since it depends on the lighting fixture size per order, and ask for their standard per-kg/volumetric and per-CBM rates. Sign off as '{settings.sender_name}'.{neg_block}{retry_feedback} Return ONLY the email body."
                 )
                 temp = 0.72
 

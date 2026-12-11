@@ -26,6 +26,7 @@ EXPORT_COLUMNS = [
     "WeChat",
     "Telegram",
     "LCL Rate / CBM",
+    "LCL vs 7K Target",
     "Min CBM",
     "Pro-Rata",
     "Airfreight Rate / kg",
@@ -35,6 +36,7 @@ EXPORT_COLUMNS = [
     "Containers / Week",
     "LCL Transit Days",
     "Air Transit Days",
+    "Cargo Inspection",
     "Fragile Tape",
     "DDP to Baesa QC",
     "COD (Delivery First)",
@@ -49,10 +51,12 @@ EXPORT_COLUMNS = [
 ]
 
 COL_FLAG_MAP = {
-    14: "lcl_pro_rata",
-    22: "fragile_tape",
-    23: "ddp",
-    24: "cod",
+    13: "lcl_price_target",
+    15: "lcl_pro_rata",
+    23: "free_inspection",
+    24: "fragile_tape",
+    25: "ddp",
+    26: "cod",
 }
 
 
@@ -90,6 +94,33 @@ def _extract_quote_evidence(fwd: Forwarder) -> str:
     return " | ".join(parts)
 
 
+def _format_lcl_target(flags: dict[str, str], q) -> str:
+    if not q or not getattr(q, "lcl_rate_per_cbm", None):
+        return ""
+    f = flags.get("lcl_price_target")
+    if f == "green":
+        return "<= PHP 7,000 Target (OK)"
+    if f == "yellow":
+        return "Near 7K Target (Negotiate)"
+    if f == "red":
+        return "Over PHP 7,000 Target (High)"
+    return ""
+
+
+def _format_inspection(q) -> str:
+    if not q:
+        return "unknown"
+    status = (getattr(q, "free_inspection_status", None) or "unknown").lower()
+    notes = (getattr(q, "free_inspection_notes", None) or "").strip()
+    if status == "yes":
+        return f"Free (Included){' — ' + notes if notes else ''}"
+    if status == "paid":
+        return f"Paid — Quote Fee{' (' + notes + ')' if notes else ''}"
+    if status == "no":
+        return f"No{' — ' + notes if notes else ''}"
+    return "unknown"
+
+
 def _row_values(fwd: Forwarder) -> tuple[list[str], dict[str, str]]:
     q = fwd.quote
     flags = json.loads(q.flags_json) if (q and q.flags_json) else {}
@@ -111,7 +142,8 @@ def _row_values(fwd: Forwarder) -> tuple[list[str], dict[str, str]]:
         fwd.whatsapp_number or "",
         fwd.wechat_id or "",
         fwd.telegram_handle or "",
-        (q.lcl_rate_per_cbm or "") if q else "",
+        (f"{q.lcl_currency or ''} {q.lcl_rate_per_cbm}".strip() if (q and q.lcl_rate_per_cbm) else ""),
+        _format_lcl_target(flags, q),
         (q.lcl_min_cbm or "") if q else "",
         (q.lcl_pro_rata_status or "unknown") if q else "unknown",
         (q.air_rate_per_kg or "") if q else "",
@@ -121,6 +153,7 @@ def _row_values(fwd: Forwarder) -> tuple[list[str], dict[str, str]]:
         (q.containers_per_week or "") if q else "",
         (q.lcl_transit_days or "") if q else "",
         (q.air_transit_days or "") if q else "",
+        _format_inspection(q),
         (q.fragile_tape_status or "unknown") if q else "unknown",
         (q.ddp_to_hc_status or "unknown") if q else "unknown",
         (q.cod_delivery_first_status or "unknown") if q else "unknown",

@@ -32,7 +32,7 @@ stateDiagram-v2
 
 ### How Step 4 Triggers Automatically
 Once a forwarder replies with meaningful Stage 1 details (LCL/Air/FCL rates, transit days, DDP, etc.) — **even if they decline COD or charge extra for fragile tape** — the agent:
-1. Flags those items clearly (**Yellow** or **Red**) in the database. *(Note: Cargo inspection is NOT asked in outreach; optional bonus only if volunteered.)*
+1. Flags those items clearly (**Yellow** or **Red**) in the database — including **LCL vs `<= PHP 7,000/CBM` (`~USD 120/CBM`) target** and **Cargo Inspection** (🟢 Free = included; 🟡 Paid = keep forwarder and request fee quote so boss decides; 🔴 No = keep & flag Red). On chat channels, the agent asks about cargo inspection service & fee (and pushes back on over-`PHP 7,000/CBM` LCL quotes) before jumping to Step 4 warehouse details.
 2. Automatically sends **Step 4** in the forwarder's reply language (PH-English/Taglish for PH forwarders, clean English for international `Co., Ltd.`, or Simplified Chinese) asking for:
    - **China warehouse address** (and China contact)
    - **Philippines warehouse address**
@@ -65,7 +65,8 @@ Once a forwarder replies with meaningful Stage 1 details (LCL/Air/FCL rates, tra
 | **LCL Rate & Pro-Rata** | Rate + Pro-rata Yes (+20) | Rate + Min CBM / rounding (+12) | Missing / No LCL (0) |
 | **Airfreight (Wt/Vol)** | Rate + Vol Divisor (+10) | Rate without divisor (+7) | Not offered (0) |
 | **Containers/Wk & Days** | Both provided (+10) | One provided (+5) | Missing (0) |
-| **Free Inspection** | Free (+10) | Paid fee (+5) | Not offered (0) |
+| **LCL Price vs 7K Target** | `<= PHP 7,000` / `<= USD 120` / `<= RMB 860` | Within ~10% (negotiate `<= 7K`) | Over target (`> PHP 7,700` / `> USD 132`) — push back |
+| **Cargo Inspection** | Free (+10, included) | Paid fee (+5, request fee quote / optional) | Not offered (0, still kept) |
 | **Fragile Tape Labeling** | Free (+10) | Paid fee (+5) | Not offered (0) |
 | **COD (Delivery First)** | Accepted (+15) | Negotiable / Deposit (+7) | Prepay required (0, **Flagged**) |
 | **CN & PH Warehouses** | Full CN + PH + Contact (+5) | Partial (+2) | Missing (0) |

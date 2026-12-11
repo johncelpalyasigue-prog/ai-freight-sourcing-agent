@@ -17,9 +17,38 @@ export const TopControlBar: React.FC<TopControlBarProps> = ({ stats }) => {
     onSuccess: () => {
       setErrorMsg(null);
       qc.invalidateQueries({ queryKey: ["stats"] });
+      qc.invalidateQueries({ queryKey: ["settings"] });
     },
     onError: (e: Error) => setErrorMsg(e.message),
   });
+
+  const switchChannelMode = useMutation({
+    mutationFn: (mode: "both" | "fb_only" | "alibaba_only" | "paused") => api.setChannelMode(mode),
+    onSuccess: (res) => {
+      setErrorMsg(null);
+      qc.invalidateQueries({ queryKey: ["stats"] });
+      qc.invalidateQueries({ queryKey: ["settings"] });
+      const labels: Record<string, string> = {
+        both: "Both FB & Alibaba active",
+        fb_only: "Facebook Agent ONLY active",
+        alibaba_only: "Alibaba Agent ONLY active",
+        paused: "Autopilot paused",
+      };
+      setToast(labels[res.channel_mode] || res.channel_mode);
+      setTimeout(() => setToast(null), 3500);
+    },
+    onError: (e: Error) => setErrorMsg(e.message),
+  });
+
+  const activeMode =
+    stats?.channel_mode ??
+    (stats?.automation_paused
+      ? "paused"
+      : stats?.fb_enabled === false && stats?.alibaba_enabled !== false
+      ? "alibaba_only"
+      : stats?.alibaba_enabled === false && stats?.fb_enabled !== false
+      ? "fb_only"
+      : "both");
 
   const toggleDryRun = useMutation({
     mutationFn: () => api.updateSettings({ dry_run_mode: !stats?.dry_run_mode }),
@@ -50,20 +79,49 @@ export const TopControlBar: React.FC<TopControlBarProps> = ({ stats }) => {
     <header className="sticky top-0 z-20 border-b border-rule bg-ledger/95 backdrop-blur-sm">
       <div className="mx-auto flex max-w-[1400px] flex-wrap items-center justify-between gap-3 px-4 py-2.5 sm:px-6">
         <div className="flex flex-wrap items-center gap-2">
-          <span
-            className={`inline-flex items-center gap-1.5 rounded-sm border px-2.5 py-1 font-mono text-[11px] font-semibold tracking-wide ${
-              stats?.automation_paused
-                ? "border-[#F5B8B4] bg-[#FEF2F2] text-[#B42318]"
-                : "border-[#B7DFC9] bg-[#ECF7F1] text-[#157347]"
-            }`}
+          <div
+            className="inline-flex items-center rounded-sm border border-rule bg-paper p-0.5"
+            role="group"
+            aria-label="Channel automation mode"
           >
-            <span
-              className={`h-1.5 w-1.5 rounded-full ${
-                stats?.automation_paused ? "bg-[#B42318]" : "bg-[#157347]"
-              }`}
-            />
-            {stats?.automation_paused ? "FB & ALIBABA · PAUSED" : "FB & ALIBABA · LIVE"}
-          </span>
+            {(
+              [
+                { id: "both", label: "FB + ALI", activeCls: "bg-[#ECF7F1] text-[#157347] border-[#B7DFC9]" },
+                { id: "fb_only", label: "FB ONLY", activeCls: "bg-[#EFF6FF] text-[#1D4ED8] border-[#BFDBFE]" },
+                { id: "alibaba_only", label: "ALIBABA ONLY", activeCls: "bg-[#FFF7ED] text-[#C2410C] border-[#FED7AA]" },
+                { id: "paused", label: "PAUSED", activeCls: "bg-[#FEF2F2] text-[#B42318] border-[#F5B8B4]" },
+              ] as const
+            ).map((opt) => {
+              const isSelected = activeMode === opt.id;
+              return (
+                <button
+                  key={opt.id}
+                  onClick={() => switchChannelMode.mutate(opt.id)}
+                  disabled={switchChannelMode.isPending}
+                  className={`inline-flex min-h-[28px] items-center gap-1 rounded-sm border px-2 py-0.5 font-mono text-[10px] font-semibold tracking-wide transition-colors ${
+                    isSelected
+                      ? opt.activeCls
+                      : "border-transparent text-ink-muted hover:text-hull"
+                  }`}
+                >
+                  {isSelected && (
+                    <span
+                      className={`h-1.5 w-1.5 rounded-full ${
+                        opt.id === "paused"
+                          ? "bg-[#B42318]"
+                          : opt.id === "fb_only"
+                          ? "bg-[#1D4ED8]"
+                          : opt.id === "alibaba_only"
+                          ? "bg-[#C2410C]"
+                          : "bg-[#157347]"
+                      }`}
+                    />
+                  )}
+                  {opt.label}
+                </button>
+              );
+            })}
+          </div>
 
           <button
             onClick={() => toggleDryRun.mutate()}

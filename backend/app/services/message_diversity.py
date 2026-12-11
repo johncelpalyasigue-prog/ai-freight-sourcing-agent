@@ -1,8 +1,8 @@
 """
 6-Layer Anti-Repetition & Natural Conversation Diversity Engine.
 Pure Python (zero extra dependencies) — ensures every outbound Facebook Messenger
-and Email message is structurally distinct, conversational, free of banned words
-(such as cargo inspection), and passes a deterministic n-gram similarity gate.
+and Email message is structurally distinct, conversational, free of banned templates
+or premature price praise, and passes a deterministic n-gram similarity gate.
 """
 from __future__ import annotations
 
@@ -32,14 +32,9 @@ def _load_style_weights() -> dict[str, float]:
 _RECENT_RECIPE_IDS: deque[str] = deque(maxlen=4)
 
 # Global banned substrings (case-insensitive)
-GLOBAL_BANNED_PHRASES = (
-    "cargo inspection",
-    "free inspection",
-    "inspection fee",
-    "cargo checking",
-    "free checking",
-    "验货",
-)
+# Only true permanent invariants belong in Python hard locks; business & negotiation
+# rules (<= PHP 7,000/CBM target, cargo inspection FAQ) live in Hermes Skills + Obsidian Playbook.
+GLOBAL_BANNED_PHRASES: tuple[str, ...] = ()
 
 # Extra banned phrases specifically for Facebook Messenger (anti-template / anti-bot)
 FB_BANNED_PHRASES = (
@@ -51,7 +46,6 @@ FB_BANNED_PHRASES = (
     "best regards",
     "sincerely,",
     "procurement team",
-    "inspection",
 )
 
 MESSENGER_RECIPES: list[dict[str, str]] = [

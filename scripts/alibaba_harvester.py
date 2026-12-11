@@ -141,7 +141,7 @@ def is_valid_alibaba_forwarder(name: str, snippet: str) -> bool:
 
 
 def run_harvester(cdp_url: str, api_base: str, queries: list[str], max_leads: int, dry_run: bool) -> dict[str, Any]:
-    paused, p_src = is_automation_paused(api_base)
+    paused, p_src = is_automation_paused(api_base, channel="alibaba")
     if paused and not dry_run:
         log_live(f"Global Pause active ({p_src}). Skipping Alibaba harvest.")
         return {"status": "paused_global", "saved": 0}
