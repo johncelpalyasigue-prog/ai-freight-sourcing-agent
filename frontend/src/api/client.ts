@@ -82,9 +82,12 @@ export interface Forwarder {
   primary_email?: string | null;
   secondary_emails: string[];
   whatsapp_number?: string | null;
+  viber_number?: string | null;
   wechat_id?: string | null;
   telegram_handle?: string | null;
   phone_numbers: string[];
+  fb_page_id?: string | null;
+  fb_thread_id?: string | null;
   detected_language: string;
   state: string;
   email_thread_subject?: string | null;
@@ -101,6 +104,8 @@ export interface Forwarder {
   updated_at: string;
   quote?: Quote | null;
   message_count: number;
+  outbound_message_count?: number;
+  outreach_badge?: "sent_1shot" | "workmate_existing" | "wa_viber_only" | "scraped_only" | "uncontacted" | string;
   messages?: MessageItem[];
 }
 
@@ -137,6 +142,10 @@ export interface AppSettings {
   automation_paused: boolean;
   fb_enabled?: boolean;
   alibaba_enabled?: boolean;
+  one_shot_outreach_only?: boolean;
+  inbox_watcher_enabled?: boolean;
+  active_hours_start?: number;
+  active_hours_end?: number;
   channel_mode?: "both" | "fb_only" | "alibaba_only" | "paused";
   dry_run_mode: boolean;
   daily_email_limit: number;
@@ -153,6 +162,10 @@ export interface DashboardStats {
   automation_paused: boolean;
   fb_enabled?: boolean;
   alibaba_enabled?: boolean;
+  one_shot_outreach_only?: boolean;
+  inbox_watcher_enabled?: boolean;
+  active_hours_start?: number;
+  active_hours_end?: number;
   channel_mode?: "both" | "fb_only" | "alibaba_only" | "paused";
   dry_run_mode: boolean;
   avg_compliance_score: number;
@@ -315,6 +328,11 @@ export const api = {
     return request<{ imported: number; skipped: number }>("/api/discovery/import", { method: "POST", body: fd });
   },
 
+  syncWorkmateBlocklist: (channel: "both" | "fb" | "alibaba" = "both", live = true) =>
+    request<{ started: boolean; channel: string; live: boolean }>(
+      `/api/discovery/sync-workmate-blocklist?channel=${encodeURIComponent(channel)}&live=${live}`,
+      { method: "POST" }
+    ),
   listForwarders: (params?: { state?: string; search?: string; sort_by?: string }) => {
     const q = new URLSearchParams();
     if (params?.state && params.state !== "ALL") q.set("state", params.state);
@@ -329,6 +347,7 @@ export const api = {
     website_url?: string;
     primary_email?: string;
     whatsapp_number?: string;
+    viber_number?: string;
     wechat_id?: string;
     telegram_handle?: string;
     notes?: string;
@@ -342,6 +361,7 @@ export const api = {
       website_url?: string;
       primary_email?: string;
       whatsapp_number?: string;
+      viber_number?: string;
       wechat_id?: string;
       telegram_handle?: string;
       notes?: string;

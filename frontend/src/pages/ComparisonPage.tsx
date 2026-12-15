@@ -13,6 +13,7 @@ export const ComparisonPage: React.FC<ComparisonPageProps> = ({ onSelectForwarde
   const qc = useQueryClient();
   const [search, setSearch] = useState("");
   const [stateFilter, setStateFilter] = useState("ALL");
+  const [contactFilter, setContactFilter] = useState<"all" | "wa_viber" | "sent_1shot">("all");
   const [sortBy, setSortBy] = useState("recent");
   const [liveRefresh, setLiveRefresh] = useState(true);
   const [banner, setBanner] = useState<string | null>(null);
@@ -38,6 +39,48 @@ export const ComparisonPage: React.FC<ComparisonPageProps> = ({ onSelectForwarde
     },
     onError: (e: Error) => setBanner(`Queue error: ${e.message}`),
   });
+
+  const filteredForwarders = forwarders.filter((f) => {
+    if (contactFilter === "wa_viber") {
+      return Boolean(f.whatsapp_number || f.viber_number || (f.phone_numbers && f.phone_numbers.length > 0));
+    }
+    if (contactFilter === "sent_1shot") {
+      return f.outreach_badge === "sent_1shot";
+    }
+    return true;
+  });
+
+  const renderOutreachBadge = (badge?: string) => {
+    if (badge === "sent_1shot") {
+      return (
+        <span className="inline-flex items-center rounded-sm border border-[#B7DFC9] bg-[#ECF7F1] px-1.5 py-0.5 font-mono text-[10px] font-semibold text-[#157347]">
+          SENT 1-SHOT
+        </span>
+      );
+    }
+    if (badge === "workmate_existing") {
+      return (
+        <span className="inline-flex items-center rounded-sm border border-[#BFD7F5] bg-[#EFF6FF] px-1.5 py-0.5 font-mono text-[10px] font-semibold text-[#1D4ED8]">
+          WORKMATE EXISTING
+        </span>
+      );
+    }
+    if (badge === "wa_viber_only") {
+      return (
+        <span className="inline-flex items-center rounded-sm border border-[#D4C4F4] bg-[#F5F0FF] px-1.5 py-0.5 font-mono text-[10px] font-semibold text-[#5B21B6]">
+          WA / VIBER READY
+        </span>
+      );
+    }
+    if (badge === "scraped_only") {
+      return (
+        <span className="inline-flex items-center rounded-sm border border-[#F0D48A] bg-[#FEF8E8] px-1.5 py-0.5 font-mono text-[10px] font-semibold text-[#9A5B13]">
+          SCRAPED POST ONLY
+        </span>
+      );
+    }
+    return null;
+  };
 
   return (
     <div className="space-y-5 manifest-reveal">
@@ -107,7 +150,7 @@ export const ComparisonPage: React.FC<ComparisonPageProps> = ({ onSelectForwarde
           modeTag="BOSS VIEW"
           rightMeta={
             <span>
-              SHOWING <strong className="text-hull">{forwarders.length}</strong> RECORDS
+              SHOWING <strong className="text-hull">{filteredForwarders.length}</strong> RECORDS
             </span>
           }
         />
@@ -168,6 +211,27 @@ export const ComparisonPage: React.FC<ComparisonPageProps> = ({ onSelectForwarde
               <option value="name">Company A–Z</option>
             </select>
           </div>
+          <div className="flex items-center gap-1.5 pb-0.5">
+            {(
+              [
+                ["all", "All"],
+                ["wa_viber", "Has WA / Viber / Tel"],
+                ["sent_1shot", "Sent 1-Shot Only"],
+              ] as const
+            ).map(([key, label]) => (
+              <button
+                key={key}
+                onClick={() => setContactFilter(key)}
+                className={`rounded-md border px-2.5 py-1.5 font-mono text-[10px] font-semibold transition ${
+                  contactFilter === key
+                    ? "border-harbor bg-harbor text-white"
+                    : "border-rule bg-ledger text-ink-muted hover:text-hull"
+                }`}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
         </div>
 
         {/* Comparison Table */}
@@ -216,18 +280,19 @@ export const ComparisonPage: React.FC<ComparisonPageProps> = ({ onSelectForwarde
                     </td>
                   </tr>
                 ))
-              ) : forwarders.length === 0 ? (
+              ) : filteredForwarders.length === 0 ? (
                 <tr>
                   <td colSpan={8} className="px-6 py-10 text-center">
                     <div className="text-sm font-semibold text-hull">No forwarders match the current filters</div>
                     <p className="mt-1 text-xs text-ink-muted">
                       Clear your search query or switch stage filter back to All Stages.
                     </p>
-                    {(search || stateFilter !== "ALL") && (
+                    {(search || stateFilter !== "ALL" || contactFilter !== "all") && (
                       <button
                         onClick={() => {
                           setSearch("");
                           setStateFilter("ALL");
+                          setContactFilter("all");
                         }}
                         className="manifest-btn-secondary mt-3"
                       >
@@ -237,10 +302,52 @@ export const ComparisonPage: React.FC<ComparisonPageProps> = ({ onSelectForwarde
                   </td>
                 </tr>
               ) : (
-                forwarders.map((f) => {
+                filteredForwarders.map((f) => {
                   const q = f.quote;
                   const score = q?.compliance_score ?? 0;
-                  return (
+                  const filteredForwarders = forwarders.filter((f) => {
+    if (contactFilter === "wa_viber") {
+      return Boolean(f.whatsapp_number || f.viber_number || (f.phone_numbers && f.phone_numbers.length > 0));
+    }
+    if (contactFilter === "sent_1shot") {
+      return f.outreach_badge === "sent_1shot";
+    }
+    return true;
+  });
+
+  const renderOutreachBadge = (badge?: string) => {
+    if (badge === "sent_1shot") {
+      return (
+        <span className="inline-flex items-center rounded-sm border border-[#B7DFC9] bg-[#ECF7F1] px-1.5 py-0.5 font-mono text-[10px] font-semibold text-[#157347]">
+          SENT 1-SHOT
+        </span>
+      );
+    }
+    if (badge === "workmate_existing") {
+      return (
+        <span className="inline-flex items-center rounded-sm border border-[#BFD7F5] bg-[#EFF6FF] px-1.5 py-0.5 font-mono text-[10px] font-semibold text-[#1D4ED8]">
+          WORKMATE EXISTING
+        </span>
+      );
+    }
+    if (badge === "wa_viber_only") {
+      return (
+        <span className="inline-flex items-center rounded-sm border border-[#D4C4F4] bg-[#F5F0FF] px-1.5 py-0.5 font-mono text-[10px] font-semibold text-[#5B21B6]">
+          WA / VIBER READY
+        </span>
+      );
+    }
+    if (badge === "scraped_only") {
+      return (
+        <span className="inline-flex items-center rounded-sm border border-[#F0D48A] bg-[#FEF8E8] px-1.5 py-0.5 font-mono text-[10px] font-semibold text-[#9A5B13]">
+          SCRAPED POST ONLY
+        </span>
+      );
+    }
+    return null;
+  };
+
+  return (
                     <tr
                       key={f.id}
                       onClick={() => onSelectForwarder(f.id)}
@@ -250,6 +357,7 @@ export const ComparisonPage: React.FC<ComparisonPageProps> = ({ onSelectForwarde
                         <div className="font-semibold text-hull">{f.company_name}</div>
                         <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
                           <StateBadge state={f.state} />
+                          {renderOutreachBadge(f.outreach_badge)}
                           {f.google_rating != null && (
                             <span className="inline-flex items-center gap-1 rounded-sm border border-[#F0D48A] bg-[#FEF8E8] px-1.5 py-0.5 font-mono text-[10px] font-semibold text-[#9A5B13]">
                               <Star className="h-2.5 w-2.5 fill-current" strokeWidth={1.75} />
@@ -284,8 +392,25 @@ export const ComparisonPage: React.FC<ComparisonPageProps> = ({ onSelectForwarde
                             </span>
                           )}
                         </div>
-                        <div className="mt-1.5 font-mono text-[11px] text-ink-muted">
-                          {f.primary_email || f.whatsapp_number || f.phone_numbers?.[0] || f.wechat_id || "No direct contact yet"}
+                        <div className="mt-1.5 flex flex-wrap items-center gap-1.5 font-mono text-[10px] text-ink-muted">
+                          {f.whatsapp_number && (
+                            <span className="rounded-sm border border-[#B7DFC9] bg-[#ECF7F1] px-1.5 py-0.5 font-semibold text-[#157347]">
+                              WA {f.whatsapp_number}
+                            </span>
+                          )}
+                          {f.viber_number && (
+                            <span className="rounded-sm border border-[#D4C4F4] bg-[#F5F0FF] px-1.5 py-0.5 font-semibold text-[#5B21B6]">
+                              VIBER {f.viber_number}
+                            </span>
+                          )}
+                          {!f.whatsapp_number && !f.viber_number && f.phone_numbers?.[0] && (
+                            <span className="rounded-sm border border-rule bg-paper px-1.5 py-0.5 font-semibold text-hull">
+                              TEL {f.phone_numbers[0]}
+                            </span>
+                          )}
+                          {!f.whatsapp_number && !f.viber_number && !f.phone_numbers?.[0] && (
+                            <span>{f.primary_email || f.wechat_id || "No direct contact yet"}</span>
+                          )}
                         </div>
                         {f.maps_address && (
                           <div

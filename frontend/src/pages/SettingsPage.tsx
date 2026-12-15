@@ -80,6 +80,17 @@ export const SettingsPage: React.FC = () => {
       }),
   });
 
+  const syncBlocklistMut = useMutation({
+    mutationFn: () => api.syncWorkmateBlocklist("both", true),
+    onSuccess: () => {
+      setTestResult({
+        ok: true,
+        text: "Started Passive Workmate Sidebar Blocklist Sync (FB + Alibaba, 0 clicks / 0 Seen).",
+      });
+    },
+    onError: (e: Error) => setTestResult({ ok: false, text: `Sync Error: ${e.message}` }),
+  });
+
   return (
     <div className="space-y-6 pb-10 manifest-reveal">
       <div className="flex flex-wrap items-end justify-between gap-3 border-b border-rule pb-4">
@@ -442,7 +453,73 @@ export const SettingsPage: React.FC = () => {
           <section className="manifest-panel space-y-3.5 p-5">
             <div className="flex items-center gap-2 border-b border-rule pb-3">
               <Shield className="h-4 w-4 text-harbor" strokeWidth={1.75} />
-              <h2 className="text-sm font-semibold text-hull">Email Guardrails</h2>
+              <h2 className="text-sm font-semibold text-hull">Outreach & Shared-Account Guardrails</h2>
+            </div>
+            <div className="space-y-2.5 rounded-md border border-rule bg-[#F7F9FA] p-3">
+              <label className="flex cursor-pointer items-start gap-2 text-xs text-hull">
+                <input
+                  type="checkbox"
+                  checked={form.one_shot_outreach_only ?? true}
+                  onChange={(e) => setForm({ ...form, one_shot_outreach_only: e.target.checked })}
+                  className="mt-0.5 h-3.5 w-3.5 rounded-sm border-rule accent-[#0F6B6B]"
+                />
+                <span>
+                  <strong>One-Shot Outreach Only (Air + LCL):</strong> Send max 1 self-contained inquiry per brand-new forwarder, then stop completely (zero auto-replies, closings, nudges, or follow-ups).
+                </span>
+              </label>
+              <label className="flex cursor-pointer items-start gap-2 text-xs text-hull">
+                <input
+                  type="checkbox"
+                  checked={form.inbox_watcher_enabled ?? false}
+                  onChange={(e) => setForm({ ...form, inbox_watcher_enabled: e.target.checked })}
+                  className="mt-0.5 h-3.5 w-3.5 rounded-sm border-rule accent-[#0F6B6B]"
+                />
+                <span>
+                  <strong>Inbox Watchers (Keep OFF for Shared Workmate Accounts):</strong> When OFF, bot never opens FB Messenger or Alibaba Message Center (protects workmate&apos;s unread badges &amp; live chats).
+                </span>
+              </label>
+              <div className="grid grid-cols-2 gap-3 border-t border-rule/70 pt-2.5">
+                <div>
+                  <label htmlFor="active-start" className="manifest-label">
+                    Active Hours Start (PHT 0–23)
+                  </label>
+                  <input
+                    id="active-start"
+                    type="number"
+                    min={0}
+                    max={23}
+                    value={form.active_hours_start ?? 9}
+                    onChange={(e) => setForm({ ...form, active_hours_start: Math.max(0, Math.min(23, Number(e.target.value))) })}
+                    className="manifest-input font-mono"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="active-end" className="manifest-label">
+                    Active Hours End (PHT 0–23)
+                  </label>
+                  <input
+                    id="active-end"
+                    type="number"
+                    min={0}
+                    max={23}
+                    value={form.active_hours_end ?? 20}
+                    onChange={(e) => setForm({ ...form, active_hours_end: Math.max(0, Math.min(23, Number(e.target.value))) })}
+                    className="manifest-input font-mono"
+                  />
+                </div>
+              </div>
+              <div className="flex flex-wrap items-center justify-between gap-2 border-t border-rule/70 pt-2.5">
+                <span className="text-[11px] text-ink-muted">
+                  Import existing workmate chats from FB &amp; Alibaba left sidebars (0 clicks, 0 Seen):
+                </span>
+                <button
+                  onClick={() => syncBlocklistMut.mutate()}
+                  disabled={syncBlocklistMut.isPending}
+                  className="manifest-btn-secondary !min-h-[30px] !py-1 text-[11px]"
+                >
+                  Sync Workmate Chats Blocklist
+                </button>
+              </div>
             </div>
             <div className="grid grid-cols-3 gap-3">
               <div>

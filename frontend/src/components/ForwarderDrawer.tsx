@@ -37,10 +37,19 @@ export const ForwarderDrawer: React.FC<ForwarderDrawerProps> = ({ forwarderId, o
   const [contactForm, setContactForm] = useState({
     primary_email: "",
     whatsapp_number: "",
+    viber_number: "",
     wechat_id: "",
     telegram_handle: "",
     website_url: "",
   });
+  const [copiedContact, setCopiedContact] = useState<string | null>(null);
+
+  const copyContactVal = (label: string, val: string) => {
+    navigator.clipboard.writeText(val);
+    setCopiedContact(label);
+    setFeedback(`Copied ${label}: ${val}`);
+    setTimeout(() => setCopiedContact(null), 1800);
+  };
 
   const { data: fwd, isLoading } = useQuery({
     queryKey: ["forwarder", forwarderId],
@@ -159,10 +168,63 @@ export const ForwarderDrawer: React.FC<ForwarderDrawerProps> = ({ forwarderId, o
                 </span>
               )}
               {fwd.primary_email && <span>{fwd.primary_email}</span>}
-              {fwd.phone_numbers && fwd.phone_numbers.length > 0 && <span>TEL {fwd.phone_numbers[0]}</span>}
-              {fwd.whatsapp_number && <span>WA {fwd.whatsapp_number}</span>}
+              {fwd.whatsapp_number && (
+                <span className="inline-flex items-center gap-1 rounded-sm border border-[#B7DFC9] bg-[#ECF7F1] px-1.5 py-0.5 text-[10px] font-semibold text-[#157347]">
+                  <a
+                    href={`https://wa.me/${fwd.whatsapp_number.replace(/\D/g, "")}`}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="hover:underline"
+                    title="Open WhatsApp chat"
+                  >
+                    WA {fwd.whatsapp_number}
+                  </a>
+                  <button
+                    onClick={() => copyContactVal("WhatsApp", fwd.whatsapp_number!)}
+                    className="ml-0.5 rounded hover:text-hull"
+                    title="Copy WhatsApp number"
+                  >
+                    {copiedContact === "WhatsApp" ? <Check className="h-2.5 w-2.5" /> : <Copy className="h-2.5 w-2.5" />}
+                  </button>
+                </span>
+              )}
+              {fwd.viber_number && (
+                <span className="inline-flex items-center gap-1 rounded-sm border border-[#D4C4F4] bg-[#F5F0FF] px-1.5 py-0.5 text-[10px] font-semibold text-[#5B21B6]">
+                  <span>VIBER {fwd.viber_number}</span>
+                  <button
+                    onClick={() => copyContactVal("Viber", fwd.viber_number!)}
+                    className="ml-0.5 rounded hover:text-hull"
+                    title="Copy Viber number"
+                  >
+                    {copiedContact === "Viber" ? <Check className="h-2.5 w-2.5" /> : <Copy className="h-2.5 w-2.5" />}
+                  </button>
+                </span>
+              )}
+              {fwd.phone_numbers && fwd.phone_numbers.length > 0 && (
+                <span className="inline-flex items-center gap-1 rounded-sm border border-rule bg-paper px-1.5 py-0.5 text-[10px] font-semibold text-hull">
+                  <span>TEL {fwd.phone_numbers[0]}</span>
+                  <button
+                    onClick={() => copyContactVal("Phone", fwd.phone_numbers[0])}
+                    className="ml-0.5 rounded hover:text-harbor"
+                    title="Copy phone number"
+                  >
+                    {copiedContact === "Phone" ? <Check className="h-2.5 w-2.5" /> : <Copy className="h-2.5 w-2.5" />}
+                  </button>
+                </span>
+              )}
               {fwd.wechat_id && <span>WX {fwd.wechat_id}</span>}
               {fwd.telegram_handle && <span>TG {fwd.telegram_handle}</span>}
+              {fwd.fb_thread_id && (
+                <a
+                  href={`https://www.facebook.com/messages/t/${fwd.fb_thread_id}`}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="inline-flex items-center gap-1 font-semibold text-[#157347] hover:underline"
+                >
+                  Open Messenger Thread
+                  <ExternalLink className="h-3 w-3" strokeWidth={1.75} />
+                </a>
+              )}
               {fwd.website_url && (
                 <a
                   href={fwd.website_url}
@@ -244,6 +306,7 @@ export const ForwarderDrawer: React.FC<ForwarderDrawerProps> = ({ forwarderId, o
               setContactForm({
                 primary_email: fwd.primary_email || "",
                 whatsapp_number: fwd.whatsapp_number || "",
+                viber_number: fwd.viber_number || "",
                 wechat_id: fwd.wechat_id || "",
                 telegram_handle: fwd.telegram_handle || "",
                 website_url: fwd.website_url || "",
@@ -286,7 +349,16 @@ export const ForwarderDrawer: React.FC<ForwarderDrawerProps> = ({ forwarderId, o
                   <input
                     value={contactForm.whatsapp_number}
                     onChange={(e) => setContactForm({ ...contactForm, whatsapp_number: e.target.value })}
-                    placeholder="+86..."
+                    placeholder="+63 / +86..."
+                    className="manifest-input font-mono"
+                  />
+                </div>
+                <div>
+                  <label className="manifest-label">Viber (+63 / +86)</label>
+                  <input
+                    value={contactForm.viber_number}
+                    onChange={(e) => setContactForm({ ...contactForm, viber_number: e.target.value })}
+                    placeholder="+639..."
                     className="manifest-input font-mono"
                   />
                 </div>
