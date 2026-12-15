@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any
 import httpx
 from playwright.sync_api import sync_playwright
+from fb_contacts import format_contact_summary, scrape_fb_page_contacts_deep
 from fb_lock import current_lock_owner, fb_browser_lock
 from fb_human import (
     get_warmup_daily_cap,
@@ -28,6 +29,7 @@ from fb_human import (
 )
 from fb_safety import (
     close_floating_chat_popups,
+    get_automation_policy,
     is_automation_paused,
     is_junk_company_name,
     send_telegram_alert,
@@ -42,31 +44,27 @@ PH_PHONE_RE = re.compile(r"(?:\+?63[\s\-]?9\d{2}[\s\-]?\d{3}[\s\-]?\d{4}|09\d{2}
 WECHAT_RE = re.compile(r"(?:wechat|wx|vx|微信)[:：\s]*([A-Za-z0-9_\-]{4,30})", re.IGNORECASE)
 PROFILE_ID_RE = re.compile(r"profile\.php\?id=(\d+)")
 
-ROOT = Path(__file__).resolve().parents[1]
-DATA_DIR = ROOT / "data"
+from runtime_paths import APP_ROOT, DATA_DIR
+
+ROOT = APP_ROOT
 STATE_FILE = DATA_DIR / "fb_freight_state.json"
 LIVE_LOG_FILE = DATA_DIR / "fb_harvester_live.log"
 
 STAGE1_DM_VARIANTS = [
     (
-        "Hi po! We're looking for a China-to-PH airfreight, LCL, and FCL DDP forwarder for regular shipments "
-        "of unbranded lighting fixtures (no batteries, liquids, or chemicals). Our China supplier delivers "
-        "to your China warehouse for DDP delivery to our Philippines warehouse. May we ask for your "
-        "airfreight rate/kg + volumetric divisor, LCL rate/CBM (pro-rata?), FCL 20ft/40ft if offered, "
-        "weekly container schedule & transit days, fragile tape labeling, and if COD (delivery first before payment) is available?"
+        "Hi! We regularly ship unbranded lighting fixtures (general cargo, no batteries/magnets/liquids, corrugated boxes) "
+        "from China to Baesa, Quezon City, Metro Manila 1106, Philippines via DDP (supplier delivers to your China warehouse). "
+        "Could you share your standard Air Freight rate/kg + volumetric divisor, LCL sea rate/CBM, transit days, and China warehouse city or WhatsApp/Viber?"
     ),
     (
-        "Hello po! Sourcing a reliable China to Philippines DDP air & sea cargo (LCL/FCL) forwarder — "
-        "our China supplier drops off at your China warehouse then DDP delivery to our Manila warehouse. "
-        "Cargo is unbranded lighting fixtures (non-hazmat: no chemicals, batteries, or liquids). "
-        "Could you share your air weight/volumetric rate, LCL per CBM pro-rata rate, weekly departures & transit days, "
-        "fragile sticker/tape handling, and COD payment terms?"
+        "Hello! Looking for a China-to-Philippines DDP Air Freight and LCL sea forwarder to Baesa, Quezon City, Metro Manila 1106 "
+        "for unbranded lighting fixtures (non-hazmat, no batteries or liquids, corrugated cartons; supplier drops off at your China warehouse). "
+        "Could you send your standard Air/kg rate + divisor, LCL/CBM pro-rata rate, transit days, and WhatsApp/Viber?"
     ),
     (
-        "Good day! We regularly import unbranded lighting fixtures (non-hazmat) from China to our Philippines warehouse. "
-        "Supplier drops off at your China warehouse; looking for DDP door-to-door airfreight & LCL/FCL rates: "
-        "rate/kg (actual vs volumetric), LCL rate/CBM (pro-rata?), containers per week & transit days, "
-        "fragile tape labeling, and if delivery-first-before-payment (COD) is possible. Thanks!"
+        "Good day! We source China-to-Manila DDP Air Freight and LCL sea cargo for unbranded lighting fixtures "
+        "(general cargo, no batteries/liquids, corrugated boxes) delivered to Baesa, Quezon City 1106 after China warehouse drop-off. "
+        "May we get your Air rate/kg + volumetric divisor, LCL rate/CBM, transit time, and WhatsApp/Viber?"
     ),
 ]
 
@@ -165,6 +163,129 @@ def extract_page_numeric_id(page, fb_url: str) -> str | None:
     return None
 
 
+def detect_prior_fb_outbound_from_snapshot(
+    articles: list[str],
+    rows: list[dict[str, Any]],
+) -> tuple[bool, str]:
+    """Pure detector for prior outbound Messenger bubbles (bot OR workmate) in an opened chat."""
+    for raw in articles or []:
+        txt = (raw or "").strip()
+        if not txt:
+            continue
+        low = txt.lower()
+        if re.search(r"message sent\s+.+?\s+by\s+you\s*:", low):
+            return True, "prior_article_by_you"
+        if low.startswith("you sent") or "\nyou sent" in low:
+            return True, "prior_you_sent_label"
+    for row in rows or []:
+        txt = (row.get("text") or "").strip()
+        low = txt.lower()
+        if not txt or low in ("enter", "sent", "seen", "delivered", "reply"):
+            continue
+        if low.startswith("you sent") or "\nyou sent" in low:
+            return True, "prior_row_you_sent"
+        if row.get("is_right") and len(txt) >= 3:
+            return True, "prior_right_bubble"
+    return False, "clean_empty_chat"
+
+
+def has_prior_fb_outbound(page, scope: str = "main") -> tuple[bool, str]:
+    """
+    LIVE BROWSER WORKMATE-SAFE GUARD:
+    Inspects the active Messenger thread (popup chat or full /messages/t/ pane) BEFORE typing.
+    Returns (True, reason) if ANY prior outbound message from this account exists!
+    """
+    try:
+        snap = page.evaluate(
+            """(scopeMode) => {
+              let container = null;
+              if (scopeMode === 'main') {
+                const mains = Array.from(document.querySelectorAll('div[role="main"]'));
+                container = mains.find(m => {
+                  const r = m.getBoundingClientRect();
+                  return r.width > 250 && r.height > 200;
+                }) || mains[mains.length - 1];
+              } else {
+                const boxes = Array.from(document.querySelectorAll('div[role="textbox"][contenteditable="true"]'))
+                  .filter(b => {
+                    const r = b.getBoundingClientRect();
+                    return r.width > 40 && r.height > 12;
+                  });
+                const activeBox = boxes[boxes.length - 1];
+                if (activeBox) {
+                  let cur = activeBox.parentElement;
+                  for (let i = 0; i < 12 && cur && cur !== document.body; i++) {
+                    const r = cur.getBoundingClientRect();
+                    if (r.height >= 260 && r.width >= 240 && r.width <= 600) {
+                      container = cur;
+                    }
+                    if (cur.getAttribute('role') === 'dialog') {
+                      container = cur;
+                      break;
+                    }
+                    cur = cur.parentElement;
+                  }
+                }
+              }
+              if (!container) return { articles: [], rows: [] };
+              const cRect = container.getBoundingClientRect();
+              const articles = Array.from(container.querySelectorAll('div[role="article"]'))
+                .map(a => (a.innerText || '').trim().slice(0, 300))
+                .filter(Boolean);
+              const rows = [];
+              for (const row of container.querySelectorAll('div[role="row"]')) {
+                const txt = (row.innerText || '').trim().slice(0, 300);
+                if (!txt) continue;
+                let isRight = false;
+                if (cRect.width > 200) {
+                  const bubble = row.querySelector('div[dir="auto"]') || row.querySelector('span[dir="auto"]');
+                  if (bubble) {
+                    const bRect = bubble.getBoundingClientRect();
+                    const bCenter = bRect.left + bRect.width / 2;
+                    if (bRect.width > 0 && bCenter > cRect.left + cRect.width * 0.56) {
+                      isRight = true;
+                    }
+                  }
+                }
+                rows.push({ text: txt, is_right: isRight });
+              }
+              return { articles: articles.slice(-25), rows: rows.slice(-25) };
+            }""",
+            scope,
+        ) or {}
+        return detect_prior_fb_outbound_from_snapshot(snap.get("articles") or [], snap.get("rows") or [])
+    except Exception:
+        return False, "snapshot_error"
+
+
+def verify_fb_message_sent(
+    composer_text_after: str,
+    prior_check_after: tuple[bool, str],
+    message_text: str = "",
+) -> bool:
+    """
+    Pure post-send delivery confirmation for Facebook Messenger:
+    Confirmed iff the composer textbox cleared (<= 3 chars remaining) OR a new outbound bubble
+    is now detected in the thread container. Prevents false INITIAL_SENT marks on stuck drafts!
+    """
+    rem = re.sub(r"\s+", " ", (composer_text_after or "").strip())
+    if not rem or len(rem) <= 3:
+        return True
+    has_out, _ = prior_check_after
+    if has_out:
+        msg_prefix = re.sub(r"\s+", " ", (message_text or "").strip()).lower()[:24]
+        if not msg_prefix or msg_prefix not in rem.lower():
+            return True
+    return False
+
+
+def _read_fb_composer_text(box) -> str:
+    try:
+        return str(box.evaluate("el => (el.innerText || el.textContent || '')") or "").strip()
+    except Exception:
+        return ""
+
+
 def try_send_messenger_from_page(page, message_text: str, live: bool, claim_fn=None) -> tuple[bool, str]:
     """Strictly looks for a real 'Message' button INSIDE div[role='main'] (never top navbar / floating icons)."""
     has_profile_msg_btn = page.evaluate("""() => {
@@ -220,6 +341,12 @@ def try_send_messenger_from_page(page, message_text: str, live: bool, claim_fn=N
     if box.count() == 0:
         return False, "messenger_composer_not_found"
 
+    # Workmate-safe live browser guard: abort immediately if ANY prior outbound message exists in this chat!
+    has_prior, prior_why = has_prior_fb_outbound(page, scope="popup")
+    if has_prior:
+        close_floating_chat_popups(page)
+        return False, f"already_messaged_in_browser:{prior_why}"
+
     if claim_fn:
         claim_fn()
 
@@ -231,7 +358,16 @@ def try_send_messenger_from_page(page, message_text: str, live: bool, claim_fn=N
     human_type(page, message_text)
     page.wait_for_timeout(random.randint(450, 850))
     page.keyboard.press("Enter")
-    page.wait_for_timeout(1500)
+    page.wait_for_timeout(1800)
+    after_txt = _read_fb_composer_text(box)
+    after_prior = has_prior_fb_outbound(page, scope="popup")
+    if not verify_fb_message_sent(after_txt, after_prior, message_text):
+        page.keyboard.press("Enter")
+        page.wait_for_timeout(1800)
+        after_txt = _read_fb_composer_text(box)
+        after_prior = has_prior_fb_outbound(page, scope="popup")
+        if not verify_fb_message_sent(after_txt, after_prior, message_text):
+            return False, "messenger_send_not_confirmed"
     return True, "messenger_sent"
 
 
@@ -272,6 +408,12 @@ def try_send_via_direct_thread(
     except Exception:
         return False, "direct_thread_no_composer"
 
+    # Wait briefly for Messenger thread history to render, then abort if ANY prior outbound bubble exists!
+    page.wait_for_timeout(1800)
+    has_prior, prior_why = has_prior_fb_outbound(page, scope="main")
+    if has_prior:
+        return False, f"already_messaged_in_browser:{prior_why}"
+
     if not live:
         return True, "dry_run_direct_thread_ready"
 
@@ -286,7 +428,16 @@ def try_send_via_direct_thread(
     human_type(page, message_text)
     page.wait_for_timeout(random.randint(450, 850))
     page.keyboard.press("Enter")
-    page.wait_for_timeout(1500)
+    page.wait_for_timeout(1800)
+    after_txt = _read_fb_composer_text(box)
+    after_prior = has_prior_fb_outbound(page, scope="main")
+    if not verify_fb_message_sent(after_txt, after_prior, message_text):
+        page.keyboard.press("Enter")
+        page.wait_for_timeout(1800)
+        after_txt = _read_fb_composer_text(box)
+        after_prior = has_prior_fb_outbound(page, scope="main")
+        if not verify_fb_message_sent(after_txt, after_prior, message_text):
+            return False, "direct_thread_send_not_confirmed"
     return True, "messenger_direct_sent"
 
 
@@ -408,11 +559,17 @@ def run_chatter(cdp_url: str, api_base: str, max_dms: int, live: bool, jitter: b
         log_live(f"Warm-up daily FB outreach cap reached ({sent_today}/{daily_cap}).")
         return {"run_id": run_id, "status": "daily_cap_reached", "messages_drafted_or_sent": 0}
 
+    policy = get_automation_policy(api_base)
+    one_shot_only = bool(policy.get("one_shot_outreach_only", True))
     client = httpx.Client(base_url=api_base, timeout=45.0, trust_env=False)
     all_fwds = client.get("/api/forwarders?sort_by=recent&limit=200").json()
 
     # Pick uncontacted Facebook/local leads, prioritizing Airfreight-capable leads FIRST!
-    contacted_ids = set(state["contacted_forwarder_ids"]) | set(state.get("skipped_no_message_ids") or [])
+    contacted_ids = (
+        set(state["contacted_forwarder_ids"])
+        | set(state.get("skipped_no_message_ids") or [])
+        | set(state.get("skipped_unreachable_ids") or [])
+    )
     eligible = []
     for f in all_fwds:
         if f["id"] in contacted_ids or f.get("last_contacted_at"):
@@ -541,8 +698,13 @@ def run_chatter(cdp_url: str, api_base: str, max_dms: int, live: bool, jitter: b
                         except Exception:
                             pass
                     elif not url:
-                        log_live(f"  [SKIP] {cname}: could not find a matching Facebook Page.")
+                        log_live(f"  [SKIP] {cname}: could not find a matching Facebook Page — marking unreachable.")
                         findings.append(f"Skipped {cname}: no_fb_page_found")
+                        if live:
+                            unr = state.setdefault("skipped_unreachable_ids", [])
+                            if fid not in unr:
+                                unr.append(fid)
+                                save_state(state)
                         continue
 
                 page.goto(url, wait_until="domcontentloaded", timeout=45000)
@@ -571,33 +733,68 @@ def run_chatter(cdp_url: str, api_base: str, max_dms: int, live: bool, jitter: b
                 else:
                     detected_modes = ""
 
-                # Auto-scrape any visible Email / WhatsApp / WeChat + numeric page_id from Page Intro!
-                scraped = scrape_page_contacts(page)
+                # Deep-scrape visible Email / WhatsApp / Viber / Phone (+63/+86) / WeChat + About Contact Info tab!
+                # Runs BEFORE checking the Message button so WA/Viber-only Pages are STILL captured for the team!
+                scraped = scrape_fb_page_contacts_deep(page, url, check_about_tab=("/groups/" not in url.lower()))
                 resolved_page_id = extract_page_numeric_id(page, url) or fwd.get("fb_page_id")
                 patch_payload: dict[str, Any] = {}
                 if scraped.get("primary_email") and not fwd.get("primary_email"):
                     patch_payload["primary_email"] = scraped["primary_email"]
                 if scraped.get("whatsapp_number") and not fwd.get("whatsapp_number"):
                     patch_payload["whatsapp_number"] = scraped["whatsapp_number"]
+                if scraped.get("viber_number") and not fwd.get("viber_number"):
+                    patch_payload["viber_number"] = scraped["viber_number"]
                 if scraped.get("wechat_id") and not fwd.get("wechat_id"):
                     patch_payload["wechat_id"] = scraped["wechat_id"]
+                if scraped.get("phone_numbers"):
+                    patch_payload["phone_numbers"] = scraped["phone_numbers"]
                 if resolved_page_id and not fwd.get("fb_page_id"):
                     patch_payload["fb_page_id"] = resolved_page_id
                 if detected_modes and not fwd.get("service_modes"):
                     patch_payload["service_modes"] = detected_modes
                 if "/groups/" not in url.lower() and fwd.get("fb_verified_freight") is None:
                     patch_payload["fb_verified_freight"] = True
+                merged_contacts = {
+                    "whatsapp_number": patch_payload.get("whatsapp_number") or fwd.get("whatsapp_number"),
+                    "viber_number": patch_payload.get("viber_number") or fwd.get("viber_number"),
+                    "phone_numbers": patch_payload.get("phone_numbers") or fwd.get("phone_numbers") or [],
+                    "wechat_id": patch_payload.get("wechat_id") or fwd.get("wechat_id"),
+                }
+                contact_summary = format_contact_summary(merged_contacts)
                 if patch_payload:
                     try:
                         client.patch(f"/api/forwarders/{fid}", json=patch_payload)
-                        log_live(f"  Updated FB profile metadata: {patch_payload}")
+                        log_live(f"  Updated FB profile contacts/meta: {patch_payload}")
                     except Exception:
                         pass
 
+                claimed_this_target = False
+
                 def _claim_now() -> None:
+                    nonlocal claimed_this_target
+                    claimed_this_target = True
                     if live and fid not in state["contacted_forwarder_ids"]:
                         state["contacted_forwarder_ids"].append(fid)
                         save_state(state)
+
+                def _record_browser_already_contacted(reason_tag: str) -> None:
+                    if fid not in state["contacted_forwarder_ids"]:
+                        state["contacted_forwarder_ids"].append(fid)
+                        save_state(state)
+                    try:
+                        cur_u = page.url or ""
+                        tm_i = THREAD_ID_RE.search(cur_u)
+                        client.post(
+                            f"/api/forwarders/{fid}/mark-already-contacted",
+                            json={
+                                "reason": reason_tag,
+                                "fb_page_id": resolved_page_id,
+                                "fb_thread_id": tm_i.group(1) if tm_i else resolved_page_id,
+                                "channel": "facebook",
+                            },
+                        )
+                    except Exception:
+                        pass
 
                 ok_out, out_reason = validate_outbound_reply(dm_text, cname, "")
                 if not ok_out:
@@ -608,9 +805,14 @@ def run_chatter(cdp_url: str, api_base: str, max_dms: int, live: bool, jitter: b
                 # 1. Try real profile Message button inside div[role="main"] first
                 ok, detail = try_send_messenger_from_page(page, dm_text, live=live, claim_fn=_claim_now)
                 used_text = dm_text
+                if detail.startswith("already_messaged_in_browser"):
+                    log_live(f"  [SKIP ALREADY_MESSAGED_IN_BROWSER] {cname}: {detail} — protecting shared account!")
+                    findings.append(f"Skipped {cname}: {detail}")
+                    _record_browser_already_contacted(detail)
+                    continue
 
                 # 2. Fallback: direct Messenger thread URL facebook.com/messages/t/<page_id>
-                if not ok and ("/groups/" not in url.lower()):
+                if not ok and not claimed_this_target and ("/groups/" not in url.lower()):
                     if resolved_page_id:
                         log_live(f"  No header Message button — trying direct thread messages/t/{resolved_page_id}...")
                         ok, detail = try_send_via_direct_thread(
@@ -620,9 +822,19 @@ def run_chatter(cdp_url: str, api_base: str, max_dms: int, live: bool, jitter: b
                         if detect_checkpoint(page):
                             checkpoint_hit = True
                             break
+                        if detail.startswith("already_messaged_in_browser"):
+                            log_live(f"  [SKIP ALREADY_MESSAGED_IN_BROWSER] {cname}: {detail} — protecting shared account!")
+                            findings.append(f"Skipped {cname}: {detail}")
+                            _record_browser_already_contacted(detail)
+                            continue
 
-                # 3. Only fallback to commenting if it's an actual specific post permalink (never comment randomly on group feed!)
-                if not ok and ("/posts/" in url.lower() or "/permalink/" in url.lower()):
+                # 3. Post-comment fallback (disabled in one-shot workmate-safe mode so only 1 clean DM is ever sent)
+                if (
+                    not one_shot_only
+                    and not ok
+                    and not claimed_this_target
+                    and ("/posts/" in url.lower() or "/permalink/" in url.lower())
+                ):
                     ok, detail = try_comment_on_post(page, cmt_text, live=live, claim_fn=_claim_now)
                     used_text = cmt_text
 
@@ -645,7 +857,8 @@ def run_chatter(cdp_url: str, api_base: str, max_dms: int, live: bool, jitter: b
                             f"/api/forwarders/{fid}/mark-assisted-sent",
                             data={"channel": "facebook", "body": used_text},
                         )
-                        log_live(f"  [SENT LIVE] {cname} ({detail}, thread={thread_id}) -> marked INITIAL_SENT!")
+                        c_tag = f" | {contact_summary}" if contact_summary else ""
+                        log_live(f"  [SENT LIVE] {cname} ({detail}, thread={thread_id}){c_tag} -> marked INITIAL_SENT!")
                         if idx < len(targets) - 1:
                             log_live("  Taking active human break (45-115s) before next forwarder...")
                             wait_s = human_between_dm_break(page, 45, 115)
@@ -655,13 +868,21 @@ def run_chatter(cdp_url: str, api_base: str, max_dms: int, live: bool, jitter: b
                         findings.append(f"[DRY-RUN] {cname}: ready via {detail} (style={draft_style})")
                 else:
                     log_live(f"  [SKIP] {cname}: could not find Message/Comment box ({detail})")
+                    if contact_summary:
+                        log_live(f"  [CONTACTS SAVED NO-DM] {cname}: {contact_summary}")
                     findings.append(f"Skipped {cname}: {detail}")
-                    if live and detail in ("no_profile_message_button", "messenger_composer_not_found"):
-                        sk = state.setdefault("skipped_no_message_ids", [])
+                    if live and detail in (
+                        "no_profile_message_button",
+                        "messenger_composer_not_found",
+                        "direct_thread_closed",
+                        "direct_thread_no_composer",
+                        "no_comment_box",
+                    ):
+                        sk = state.setdefault("skipped_unreachable_ids", [])
                         if fid not in sk:
                             sk.append(fid)
                             save_state(state)
-                            log_live(f"  Marked #{fid} {cname} in skipped_no_message_ids so next run moves to other FB leads.")
+                            log_live(f"  Marked #{fid} {cname} in skipped_unreachable_ids so next run moves to fresh FB leads.")
             except Exception as exc:
                 errors.append(f"{cname}: {exc}")
                 log_live(f"  [ERROR] {cname}: {exc}")

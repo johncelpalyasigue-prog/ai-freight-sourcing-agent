@@ -6,9 +6,10 @@ version: 1.4.0
 
 # freight-negotiation
 
-## Messenger Flow
-1. **Msg #1 (12–26w, English ONLY):** Start with a warm short greeting in International English asking if they handle China→**Quezon City** DDP for unbranded lighting fixtures (wait to see what language they reply in!).
-2. **Replies (15–38w, NO bullets!):** Acknowledge/answer their latest message FIRST (never repeat *"no batteries"* if already answered!), then ask ONLY **1 next question** (rates + negotiate `<= PHP 7,000/CBM` → **cargo inspection service & fee** → schedule/transit → fragile tape/COD → Step 4 China/PH warehouse & PH contact).
+## Messenger Flow (Air + LCL Only · Strict One-Shot Workmate-Safe Mode)
+1. **Strict 1-Shot Outreach (`one_shot_outreach_only = True`):** Find brand-new China-to-PH **Air Freight & LCL Sea Freight** forwarders ONLY (NO FCL). Send **1 self-contained all-in-one inquiry** (36–55w, pure International English: unbranded lighting fixtures, no batteries/magnets/liquids, corrugated boxes, China warehouse drop-off -> DDP Baesa, Quezon City, Metro Manila 1106; ask Air/kg + volumetric divisor, LCL/CBM pro-rata, transit days, China warehouse city/WhatsApp).
+2. **Cut Off Immediately After Msg #1:** **ZERO** follow-up replies, **ZERO** closing messages, **ZERO** 48h/4h nudges, and **Inbox Watchers OFF (`inbox_watcher_enabled = False`)** so the bot never opens FB Messenger / Alibaba Message Center or marks a shared workmate's unread chats as Seen.
+3. **Never Re-Message Guard:** Always check DB `/can-contact` + local state + live browser DOM (abort immediately if ANY prior outbound message exists or if Alibaba opens a blind `msgsend/contact.htm` form).
 
 ## Product Facts
 - **Buyer:** Philippine-based importer/buyer in **Baesa, Quezon City, Metro Manila 1106, Philippines** (NOT in China; our supplier is in China; NEVER abbreviate `"QC"` alone on Alibaba).

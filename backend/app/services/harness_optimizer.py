@@ -52,7 +52,9 @@ from app.services.llm_client import (
 )
 from app.services.message_diversity import check_message_uniqueness
 
-ROOT = Path(__file__).resolve().parents[3]
+from app.config import ROOT_DIR
+
+ROOT = ROOT_DIR
 DEFAULT_RUNS_DIR = ROOT / "data" / "harness_runs"
 IMPROVEMENT_LIBRARY_NAME = "improvement_library.json"
 

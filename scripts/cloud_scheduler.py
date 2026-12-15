@@ -24,7 +24,8 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 import httpx
-from fb_safety import is_automation_paused
+from fb_safety import get_automation_policy, is_automation_paused, is_within_active_hours
+from runtime_paths import APP_ROOT, DATA_DIR, build_worker_cmd
 try:
     from dotenv import load_dotenv
 except ImportError:
@@ -42,10 +43,9 @@ except Exception:
     def _office_job_end(job_name: str, **kwargs):
         return None
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = APP_ROOT
 if load_dotenv is not None:
     load_dotenv(ROOT / ".env")
-DATA_DIR = ROOT / "data"
 DB_PATH = DATA_DIR / "freight_agent.db"
 SCHEDULE_FILE = DATA_DIR / "cloud_schedule.json"
 PY = sys.executable
@@ -169,6 +169,17 @@ def make_jobs(scheduler: BackgroundScheduler) -> None:
                 }
             _write_schedule_snapshot(scheduler)
             return True
+        policy = get_automation_policy(API_BASE)
+        now_h = datetime.now(TZ).hour
+        if not is_within_active_hours(policy["active_hours_start"], policy["active_hours_end"], now_h):
+            with _LOCK:
+                _JOB_STATE[job_name] = {
+                    "last_run_at": datetime.now(TZ).isoformat(),
+                    "last_status": f"outside_active_hours ({policy['active_hours_start']:02d}-{policy['active_hours_end']:02d} PHT)",
+                    "last_error": None,
+                }
+            _write_schedule_snapshot(scheduler)
+            return True
         return False
 
     def fb_harvest():
@@ -176,7 +187,7 @@ def make_jobs(scheduler: BackgroundScheduler) -> None:
             return
         res = _run_cmd(
             "freight-morning-harvest",
-            [PY, str(ROOT / "scripts" / "fb_group_harvester.py"), "--cdp", "http://127.0.0.1:9222", "--api", API_BASE, "--max-leads", "10", "--live"],
+            build_worker_cmd("fb_group_harvester.py", "--cdp", "http://127.0.0.1:9222", "--api", API_BASE, "--max-leads", "10", "--live"),
             scheduler,
         )
         saved = re.findall(r"\[SAVED #\d+\]\s*([^\n|]+)", res.stdout or "")
@@ -188,31 +199,37 @@ def make_jobs(scheduler: BackgroundScheduler) -> None:
             return
         res = _run_cmd(
             "freight-fb-autochat",
-            [PY, str(ROOT / "scripts" / "fb_auto_chatter.py"), "--cdp", "http://127.0.0.1:9222", "--api", API_BASE, "--max-dms", "3", "--live", "--jitter"],
+            build_worker_cmd("fb_auto_chatter.py", "--cdp", "http://127.0.0.1:9222", "--api", API_BASE, "--max-dms", "3", "--live", "--jitter"),
             scheduler,
         )
-        sent = re.findall(r"\[SENT LIVE\]\s*([^(]+)", res.stdout or "")
-        if sent:
-            _send_tg("FB Outreach: na-message na sina:\n" + "\n".join(f"• {n.strip()}" for n in sent[:6]))
+        sent_lines = []
+        for ln in (res.stdout or "").splitlines():
+            m = re.search(r"\[SENT LIVE\]\s*([^(]+)\([^)]+\)(?:\s*\|\s*([^-]+))?", ln)
+            if m:
+                name_s = m.group(1).strip()
+                c_s = (m.group(2) or "").strip()
+                sent_lines.append(f"• {name_s}" + (f" ({c_s})" if c_s else ""))
+        if sent_lines:
+            _send_tg("FB 1-Shot Outreach (Air+LCL) — na-message na sina (human handoff):\n" + "\n".join(sent_lines[:6]))
 
     def fb_watcher():
         if _skip_if_channel_paused("facebook", "freight-messenger-watcher"):
             return
         res = _run_cmd(
             "freight-messenger-watcher",
-            [PY, str(ROOT / "scripts" / "fb_messenger_watcher.py"), "--cdp", "http://127.0.0.1:9222", "--api", API_BASE, "--max-replies", "35", "--live"],
+            build_worker_cmd("fb_messenger_watcher.py", "--cdp", "http://127.0.0.1:9222", "--api", API_BASE, "--max-replies", "35", "--live"),
             scheduler,
         )
         out = res.stdout or ""
         if res.returncode == 0 and "[SENT " not in out and "CHECKPOINT" not in out:
-            _subproc_run([PY, str(ROOT / "scripts" / "idle_worker.py"), "--channel", "facebook", "--api", API_BASE, "--live"], 300)
+            _subproc_run(build_worker_cmd("idle_worker.py", "--channel", "facebook", "--api", API_BASE, "--live"), 300)
 
     def fb_organic():
         if _skip_if_channel_paused("facebook", "freight-fb-organic"):
             return
         _run_cmd(
             "freight-fb-organic",
-            [PY, str(ROOT / "scripts" / "fb_organic_activity.py"), "--cdp", "http://127.0.0.1:9222", "--jitter"],
+            build_worker_cmd("fb_organic_activity.py", "--cdp", "http://127.0.0.1:9222", "--jitter"),
             scheduler,
         )
 
@@ -221,7 +238,7 @@ def make_jobs(scheduler: BackgroundScheduler) -> None:
             return
         res = _run_cmd(
             "freight-alibaba-harvest",
-            [PY, str(ROOT / "scripts" / "alibaba_harvester.py"), "--cdp", "http://127.0.0.1:9223", "--api", API_BASE, "--max-leads", "8", "--live"],
+            build_worker_cmd("alibaba_harvester.py", "--cdp", "http://127.0.0.1:9223", "--api", API_BASE, "--max-leads", "8", "--live"),
             scheduler,
         )
         saved = re.findall(r"\[SAVED ALIBABA #\d+\]\s*([^|]+)", res.stdout or "")
@@ -233,31 +250,31 @@ def make_jobs(scheduler: BackgroundScheduler) -> None:
             return
         res = _run_cmd(
             "freight-alibaba-autochat",
-            [PY, str(ROOT / "scripts" / "alibaba_chatter.py"), "--cdp", "http://127.0.0.1:9223", "--api", API_BASE, "--max-dms", "2", "--live"],
+            build_worker_cmd("alibaba_chatter.py", "--cdp", "http://127.0.0.1:9223", "--api", API_BASE, "--max-dms", "2", "--live"),
             scheduler,
         )
         sent = re.findall(r"\[SENT LIVE ALIBABA\]\s*#\d+\s*([^:]+):", res.stdout or "")
         if sent:
-            _send_tg("Alibaba Outreach: na-message na sina:\n" + "\n".join(f"• {n.strip()}" for n in sent[:6]))
+            _send_tg("Alibaba 1-Shot Outreach (Air+LCL) — na-message na sina (human handoff):\n" + "\n".join(f"• {n.strip()}" for n in sent[:6]))
 
     def ali_watcher():
         if _skip_if_channel_paused("alibaba", "freight-alibaba-watcher"):
             return
         res = _run_cmd(
             "freight-alibaba-watcher",
-            [PY, str(ROOT / "scripts" / "alibaba_watcher.py"), "--cdp", "http://127.0.0.1:9223", "--api", API_BASE, "--max-replies", "20", "--live", "--jitter"],
+            build_worker_cmd("alibaba_watcher.py", "--cdp", "http://127.0.0.1:9223", "--api", API_BASE, "--max-replies", "20", "--live", "--jitter"),
             scheduler,
         )
         out = res.stdout or ""
         if res.returncode == 0 and "[SENT LIVE ALIBABA" not in out and "GATE HIT" not in out:
-            idle_res = _subproc_run([PY, str(ROOT / "scripts" / "idle_worker.py"), "--channel", "alibaba", "--api", API_BASE, "--live"], 300)
+            idle_res = _subproc_run(build_worker_cmd("idle_worker.py", "--channel", "alibaba", "--api", API_BASE, "--live"), 300)
             if (idle_res.stdout or "").strip():
                 _send_tg(idle_res.stdout.strip())
 
     def daily_learning():
         _run_cmd(
             "freight-daily-learning",
-            [PY, str(ROOT / "scripts" / "daily_learning_digest.py"), "--live", "--run-harness"],
+            build_worker_cmd("daily_learning_digest.py", "--live", "--run-harness"),
             scheduler,
             timeout_s=900,
         )
@@ -265,7 +282,7 @@ def make_jobs(scheduler: BackgroundScheduler) -> None:
     def health_watchdog():
         _run_cmd(
             "freight-health-watchdog",
-            [PY, str(ROOT / "scripts" / "health_watchdog.py")],
+            build_worker_cmd("health_watchdog.py"),
             scheduler,
             timeout_s=120,
         )
@@ -297,7 +314,7 @@ def make_jobs(scheduler: BackgroundScheduler) -> None:
 
 
 def _get_quick_status_text() -> str:
-    r = _subproc_run([PY, str(ROOT / "scripts" / "quick_status.py")], 20)
+    r = _subproc_run(build_worker_cmd("quick_status.py"), 20)
     return (r.stdout or "").strip()
 
 

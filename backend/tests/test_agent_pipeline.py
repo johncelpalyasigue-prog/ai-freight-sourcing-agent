@@ -46,6 +46,10 @@ async def test_client(tmp_path):
 
 @pytest.mark.asyncio
 async def test_full_bilingual_flow_stage1_to_step4_and_export(test_client: AsyncClient):
+    # Legacy multi-turn email test explicitly disables one_shot_outreach_only
+    p_set = await test_client.patch("/api/settings", json={"one_shot_outreach_only": False})
+    assert p_set.status_code == 200
+
     # 1. Create forwarder manually
     create_resp = await test_client.post(
         "/api/forwarders",

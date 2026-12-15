@@ -32,11 +32,11 @@ import httpx
 from alibaba_chatter import is_alibaba_followup_eligible
 from alibaba_human import get_alibaba_warmup_daily_cap
 from fb_human import get_warmup_daily_cap
-from fb_safety import is_automation_paused, is_junk_company_name
+from fb_safety import get_automation_policy, is_automation_paused, is_junk_company_name, is_within_active_hours
+from runtime_paths import APP_ROOT, DATA_DIR, build_worker_cmd
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = APP_ROOT
 PY = Path(sys.executable)
-DATA_DIR = ROOT / "data"
 
 
 def _log_channel(channel: str, msg: str) -> None:
@@ -101,10 +101,12 @@ def decide_idle_action(
     max_enriches_per_day: int = 4,
     last_enrich_epoch: float = 0.0,
     enrich_cooldown_mins: int = 45,
+    one_shot_outreach_only: bool = True,
 ) -> str:
     """
     Pure decision function (0 side effects, unit-tested).
     Returns: 'chat_one' | 'harvest' | 'followup_one' | 'enrich_one' | 'idle'
+    In one_shot_outreach_only mode, 'followup_one' is strictly disabled.
     """
     dm_ready = (now_epoch - last_dm_epoch) >= dm_cooldown_mins * 60
     harv_ready = (now_epoch - last_harvest_epoch) >= harvest_cooldown_mins * 60
@@ -115,7 +117,13 @@ def decide_idle_action(
         return "chat_one"
     if uncontacted_count < min_queue_before_harvest and harvests_today < max_harvests_per_day and harv_ready:
         return "harvest"
-    if channel == "alibaba" and followup_eligible_count >= 1 and followups_today < max_followups_per_day and fup_ready:
+    if (
+        not one_shot_outreach_only
+        and channel == "alibaba"
+        and followup_eligible_count >= 1
+        and followups_today < max_followups_per_day
+        and fup_ready
+    ):
         return "followup_one"
     if channel == "alibaba" and enrich_eligible_count >= 1 and enriches_today < max_enriches_per_day and enr_ready:
         return "enrich_one"
@@ -156,7 +164,7 @@ def _count_uncontacted(api_base: str, channel: str, state: dict[str, Any]) -> in
 
     skip_states = {"COMPLETE_QUALIFIED", "COMPLETE_FLAGGED", "DISQUALIFIED", "DISQUALIFIED_HARD", "UNRESPONSIVE"}
     if channel == "alibaba":
-        contacted_ids = set(state.get("contacted_ids") or [])
+        contacted_ids = set(state.get("contacted_ids") or []) | set(state.get("skipped_blind_form_ids") or [])
         return sum(
             1
             for f in fwds
@@ -167,7 +175,11 @@ def _count_uncontacted(api_base: str, channel: str, state: dict[str, Any]) -> in
             and not is_junk_company_name(f.get("company_name") or "")
         )
 
-    contacted_fb = set(state.get("contacted_forwarder_ids") or []) | set(state.get("skipped_no_message_ids") or [])
+    contacted_fb = (
+        set(state.get("contacted_forwarder_ids") or [])
+        | set(state.get("skipped_no_message_ids") or [])
+        | set(state.get("skipped_unreachable_ids") or [])
+    )
     return sum(
         1
         for f in fwds
@@ -184,6 +196,16 @@ def run_idle_fill(channel: str, api_base: str = "http://127.0.0.1:8000", live: b
     paused, _ = is_automation_paused(api_base, channel=channel)
     if paused and live:
         return "paused"
+
+    policy = get_automation_policy(api_base)
+    one_shot_only = bool(policy.get("one_shot_outreach_only", True))
+    now_hour = datetime.now().hour
+    if not is_within_active_hours(policy.get("active_hours_start", 9), policy.get("active_hours_end", 20), now_hour):
+        _log_channel(
+            channel,
+            f"Outside configured Active Hours ({policy.get('active_hours_start', 9):02d}:00-{policy.get('active_hours_end', 20):02d}:00) — staying quiet.",
+        )
+        return "outside_active_hours"
 
     today = datetime.now().strftime("%Y-%m-%d")
     now = time.time()
@@ -228,13 +250,14 @@ def run_idle_fill(channel: str, api_base: str = "http://127.0.0.1:8000", live: b
             max_enriches_per_day=4,
             last_enrich_epoch=last_enr,
             enrich_cooldown_mins=45,
+            one_shot_outreach_only=one_shot_only,
         )
         if action == "chat_one":
             _log_channel(
                 "alibaba",
                 f"Inbox quiet -> auto-messaging 1 uncontacted Alibaba forwarder ({uncontacted} in queue, {sent_today}/{daily_cap} sent today).",
             )
-            cmd = [str(PY), str(ROOT / "scripts" / "alibaba_chatter.py"), "--cdp", "http://127.0.0.1:9223", "--api", api_base, "--max-dms", "1"]
+            cmd = build_worker_cmd("alibaba_chatter.py", "--cdp", "http://127.0.0.1:9223", "--api", api_base, "--max-dms", "1")
             if live:
                 cmd.append("--live")
             res = subprocess.run(cmd, env=env, capture_output=True, text=True)
@@ -252,7 +275,7 @@ def run_idle_fill(channel: str, api_base: str = "http://127.0.0.1:8000", live: b
                 "alibaba",
                 f"Inbox quiet & queue low ({uncontacted} uncontacted) -> searching fresh Airfreight + LCL forwarders ({harvests_today}/3 today).",
             )
-            cmd = [str(PY), str(ROOT / "scripts" / "alibaba_harvester.py"), "--cdp", "http://127.0.0.1:9223", "--api", api_base, "--max-leads", "5"]
+            cmd = build_worker_cmd("alibaba_harvester.py", "--cdp", "http://127.0.0.1:9223", "--api", api_base, "--max-leads", "5")
             if live:
                 cmd.append("--live")
             res = subprocess.run(cmd, env=env, capture_output=True, text=True)
@@ -276,7 +299,7 @@ def run_idle_fill(channel: str, api_base: str = "http://127.0.0.1:8000", live: b
                 "alibaba",
                 f"Inbox quiet -> sending 1 polite 4h follow-up to silent Alibaba supplier ({followups_today}/3 today).",
             )
-            cmd = [str(PY), str(ROOT / "scripts" / "alibaba_chatter.py"), "--cdp", "http://127.0.0.1:9223", "--api", api_base, "--followup-one"]
+            cmd = build_worker_cmd("alibaba_chatter.py", "--cdp", "http://127.0.0.1:9223", "--api", api_base, "--followup-one")
             if live:
                 cmd.append("--live")
             res = subprocess.run(cmd, env=env, capture_output=True, text=True)
@@ -291,7 +314,7 @@ def run_idle_fill(channel: str, api_base: str = "http://127.0.0.1:8000", live: b
                 "alibaba",
                 f"Daily DM cap ({sent_today}/{daily_cap}) / cooldown -> browsing 1 supplier profile to enrich Email/WhatsApp ({enriches_today}/4 today).",
             )
-            cmd = [str(PY), str(ROOT / "scripts" / "alibaba_chatter.py"), "--cdp", "http://127.0.0.1:9223", "--api", api_base, "--enrich-one"]
+            cmd = build_worker_cmd("alibaba_chatter.py", "--cdp", "http://127.0.0.1:9223", "--api", api_base, "--enrich-one")
             if live:
                 cmd.append("--live")
             subprocess.run(cmd, env=env, capture_output=True, text=True)
@@ -305,7 +328,7 @@ def run_idle_fill(channel: str, api_base: str = "http://127.0.0.1:8000", live: b
             reason = f"DM cooldown (~{rem_m}m left), {sent_today}/{daily_cap} sent, {uncontacted} in queue"
         else:
             reason = f"{sent_today}/{daily_cap} sent, {uncontacted} in queue, {harvests_today}/3 harvests today"
-        _log_channel("alibaba", f"Standby (0 new replies) — {reason}. Watching inbox for replies.")
+        _log_channel("alibaba", f"Standby — {reason}.")
         return "idle"
 
     # Facebook (:9222)
@@ -338,7 +361,7 @@ def run_idle_fill(channel: str, api_base: str = "http://127.0.0.1:8000", live: b
             "facebook",
             f"Inbox quiet -> auto-messaging 1 uncontacted FB forwarder ({uncontacted} in queue, {sent_today}/{daily_cap} sent today).",
         )
-        cmd = [str(PY), str(ROOT / "scripts" / "fb_auto_chatter.py"), "--cdp", "http://127.0.0.1:9222", "--api", api_base, "--max-dms", "1"]
+        cmd = build_worker_cmd("fb_auto_chatter.py", "--cdp", "http://127.0.0.1:9222", "--api", api_base, "--max-dms", "1")
         if live:
             cmd.append("--live")
         subprocess.run(cmd, env=env, capture_output=True, text=True)
@@ -352,7 +375,7 @@ def run_idle_fill(channel: str, api_base: str = "http://127.0.0.1:8000", live: b
             "facebook",
             f"Inbox quiet & queue low ({uncontacted} uncontacted) -> searching fresh Airfreight + LCL FB leads ({harvests_today}/3 today).",
         )
-        cmd = [str(PY), str(ROOT / "scripts" / "fb_group_harvester.py"), "--cdp", "http://127.0.0.1:9222", "--api", api_base, "--max-leads", "6"]
+        cmd = build_worker_cmd("fb_group_harvester.py", "--cdp", "http://127.0.0.1:9222", "--api", api_base, "--max-leads", "6")
         if live:
             cmd.append("--live")
         subprocess.run(cmd, env=env, capture_output=True, text=True)
@@ -370,7 +393,7 @@ def run_idle_fill(channel: str, api_base: str = "http://127.0.0.1:8000", live: b
         fb_reason = f"DM cooldown (~{rem_m}m left), {sent_today}/{daily_cap} sent, {uncontacted} in queue"
     else:
         fb_reason = f"{sent_today}/{daily_cap} sent, {uncontacted} in queue, {harvests_today}/3 harvests today"
-    _log_channel("facebook", f"Standby (0 new replies) — {fb_reason}. Watching Messenger for replies.")
+    _log_channel("facebook", f"Standby — {fb_reason}.")
     return "idle"
 
 

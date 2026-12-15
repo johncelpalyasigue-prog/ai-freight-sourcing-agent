@@ -119,10 +119,12 @@ def test_excel_two_tabs_evidence_inspection_and_lcl_target():
 
     raw = generate_excel_bytes([fwd_active, fwd_junk])
     wb = openpyxl.load_workbook(io.BytesIO(raw))
-    assert wb.sheetnames == ["Active Forwarder Comparison", "Excluded or Disqualified"]
+    assert wb.sheetnames == ["Active Forwarder Comparison", "Contacts Ready (WA & Viber)", "Excluded or Disqualified"]
     ws_active = wb["Active Forwarder Comparison"]
+    ws_contacts = wb["Contacts Ready (WA & Viber)"]
     ws_excl = wb["Excluded or Disqualified"]
     assert ws_active.max_row == 2
+    assert ws_contacts.max_row == 2
     assert ws_excl.max_row == 2
     assert ws_active.cell(2, 1).value == "BH Logistic Philippines"
     assert ws_excl.cell(2, 1).value == "China"
@@ -183,14 +185,23 @@ def test_alibaba_warmup_followup_enrich_and_ack_guard():
     assert is_alibaba_followup_eligible(silent_5h, set(), now_utc=now_utc, min_hours=4.0) is True
     assert is_alibaba_followup_eligible(silent_5h, {57}, now_utc=now_utc, min_hours=4.0) is False
 
-    # Idle worker priority: followup_one then enrich_one when DM cap reached & queue full
+    # Idle worker priority: legacy multi-turn picks followup_one; default one-shot skips followup_one -> enrich_one
     act_fup = decide_idle_action(
         channel="alibaba", uncontacted_count=4, sent_today=6, daily_dm_cap=6,
         harvests_today=1, max_harvests_per_day=3, last_dm_epoch=0, last_harvest_epoch=0,
         now_epoch=10000, dm_cooldown_mins=25, harvest_cooldown_mins=90, min_queue_before_harvest=3,
         followup_eligible_count=1, followups_today=0, enrich_eligible_count=3, enriches_today=0,
+        one_shot_outreach_only=False,
     )
     assert act_fup == "followup_one"
+
+    act_fup_oneshot = decide_idle_action(
+        channel="alibaba", uncontacted_count=4, sent_today=6, daily_dm_cap=6,
+        harvests_today=1, max_harvests_per_day=3, last_dm_epoch=0, last_harvest_epoch=0,
+        now_epoch=10000, dm_cooldown_mins=25, harvest_cooldown_mins=90, min_queue_before_harvest=3,
+        followup_eligible_count=1, followups_today=0, enrich_eligible_count=3, enriches_today=0,
+    )
+    assert act_fup_oneshot == "enrich_one"
 
     act_enr = decide_idle_action(
         channel="alibaba", uncontacted_count=4, sent_today=6, daily_dm_cap=6,

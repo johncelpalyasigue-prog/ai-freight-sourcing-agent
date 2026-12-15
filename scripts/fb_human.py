@@ -31,6 +31,9 @@ NON_FREIGHT_RED_FLAGS = (
     "real estate", "crypto", "forex", "casino", "betting", "hiring now", "job opening",
     "china to pakistan", "china to nigeria", "china to freetown", "china to usa fba",
     "china to europe", "payment assistance", "air china customer service", "+447",
+    "desiccant", "silica gel", "moisture absorber", "container dry", "calcium chloride",
+    "packaging bag", "carton manufacturer", "led manufacturer", "lighting factory",
+    "machinery co", "equipment co", "hardware factory", "plastic factory",
 )
 
 AWAY_BOT_SIGNALS = (

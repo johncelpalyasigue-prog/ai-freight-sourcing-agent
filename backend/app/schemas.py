@@ -147,8 +147,10 @@ class ForwarderCreate(BaseModel):
     website_url: str | None = None
     primary_email: str | None = None
     whatsapp_number: str | None = None
+    viber_number: str | None = None
     wechat_id: str | None = None
     telegram_handle: str | None = None
+    phone_numbers: list[str] | None = None
     fb_page_id: str | None = None
     fb_thread_id: str | None = None
     service_modes: str | None = None
@@ -162,8 +164,10 @@ class ForwarderUpdate(BaseModel):
     website_url: str | None = None
     primary_email: str | None = None
     whatsapp_number: str | None = None
+    viber_number: str | None = None
     wechat_id: str | None = None
     telegram_handle: str | None = None
+    phone_numbers: list[str] | None = None
     fb_page_id: str | None = None
     fb_thread_id: str | None = None
     service_modes: str | None = None
@@ -188,6 +192,7 @@ class ForwarderOut(BaseModel):
     primary_email: str | None = None
     secondary_emails: list[str] = Field(default_factory=list)
     whatsapp_number: str | None = None
+    viber_number: str | None = None
     wechat_id: str | None = None
     telegram_handle: str | None = None
     phone_numbers: list[str] = Field(default_factory=list)
@@ -212,6 +217,8 @@ class ForwarderOut(BaseModel):
     updated_at: datetime
     quote: QuoteOut | None = None
     message_count: int = 0
+    outbound_message_count: int = 0
+    outreach_badge: str = "uncontacted"
 
 
 class ForwarderDetailOut(ForwarderOut):
@@ -249,6 +256,13 @@ class ManualEmailSendRequest(BaseModel):
     body: str
 
 
+class MarkAlreadyContactedRequest(BaseModel):
+    reason: str | None = None
+    fb_page_id: str | None = None
+    fb_thread_id: str | None = None
+    channel: str | None = None
+
+
 class AssistedDraftResponse(BaseModel):
     forwarder_id: int
     stage: str
@@ -283,6 +297,10 @@ class SettingsOut(BaseModel):
     automation_paused: bool
     fb_enabled: bool = True
     alibaba_enabled: bool = True
+    one_shot_outreach_only: bool = True
+    inbox_watcher_enabled: bool = False
+    active_hours_start: int = 9
+    active_hours_end: int = 20
     channel_mode: str = "both"
     dry_run_mode: bool
     daily_email_limit: int
@@ -311,6 +329,10 @@ class SettingsUpdate(BaseModel):
     automation_paused: bool | None = None
     fb_enabled: bool | None = None
     alibaba_enabled: bool | None = None
+    one_shot_outreach_only: bool | None = None
+    inbox_watcher_enabled: bool | None = None
+    active_hours_start: int | None = Field(default=None, ge=0, le=23)
+    active_hours_end: int | None = Field(default=None, ge=0, le=23)
     dry_run_mode: bool | None = None
     daily_email_limit: int | None = None
     max_followups: int | None = None
@@ -332,6 +354,10 @@ class DashboardStatsOut(BaseModel):
     automation_paused: bool
     fb_enabled: bool = True
     alibaba_enabled: bool = True
+    one_shot_outreach_only: bool = True
+    inbox_watcher_enabled: bool = False
+    active_hours_start: int = 9
+    active_hours_end: int = 20
     channel_mode: str = "both"
     dry_run_mode: bool
     avg_compliance_score: float

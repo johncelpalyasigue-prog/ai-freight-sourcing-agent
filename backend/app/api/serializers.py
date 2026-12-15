@@ -77,7 +77,25 @@ def serialize_message(m: Message) -> MessageOut:
     )
 
 
+def compute_outreach_badge(f: Forwarder, outbound_count: int, total_count: int) -> str:
+    """Distinguishes true bot 1-shot outreach from existing workmate chats, WA/Viber-only leads, and post-scraped leads."""
+    if outbound_count > 0:
+        return "sent_1shot"
+    notes_low = (f.notes or "").lower()
+    if "[already_contacted:" in notes_low or (f.last_contacted_at is not None and outbound_count == 0):
+        return "workmate_existing"
+    has_direct_phone = bool(f.whatsapp_number or getattr(f, "viber_number", None) or _loads_safe(f.phone_numbers_json, []))
+    if has_direct_phone and not f.fb_thread_id:
+        return "wa_viber_only"
+    if total_count > 0:
+        return "scraped_only"
+    return "uncontacted"
+
+
 def serialize_forwarder(f: Forwarder, include_messages: bool = False) -> ForwarderOut | ForwarderDetailOut:
+    msgs = list(f.messages or []) if f.messages is not None else []
+    outbound_count = sum(1 for m in msgs if getattr(m, "direction", "") == "outbound")
+    total_count = len(msgs)
     base = dict(
         id=f.id,
         campaign_id=f.campaign_id,
@@ -88,6 +106,7 @@ def serialize_forwarder(f: Forwarder, include_messages: bool = False) -> Forward
         primary_email=f.primary_email,
         secondary_emails=_loads_safe(f.secondary_emails_json, []),
         whatsapp_number=f.whatsapp_number,
+        viber_number=getattr(f, "viber_number", None),
         wechat_id=f.wechat_id,
         telegram_handle=f.telegram_handle,
         phone_numbers=_loads_safe(f.phone_numbers_json, []),
@@ -111,10 +130,12 @@ def serialize_forwarder(f: Forwarder, include_messages: bool = False) -> Forward
         created_at=f.created_at,
         updated_at=f.updated_at,
         quote=serialize_quote(f.quote),
-        message_count=len(f.messages) if f.messages is not None else 0,
+        message_count=total_count,
+        outbound_message_count=outbound_count,
+        outreach_badge=compute_outreach_badge(f, outbound_count, total_count),
     )
     if include_messages:
-        return ForwarderDetailOut(**base, messages=[serialize_message(m) for m in (f.messages or [])])
+        return ForwarderDetailOut(**base, messages=[serialize_message(m) for m in msgs])
     return ForwarderOut(**base)
 
 

@@ -91,9 +91,15 @@ def run_fb_autochat() -> int:
         err = (res.stderr or res.stdout or "").strip().splitlines()[-3:]
         print("FB Outreach error:\n" + "\n".join(err))
         return res.returncode
-    sent = re.findall(r"\[SENT LIVE\]\s*([^(]+)", res.stdout or "")
-    if sent:
-        print("FB Outreach: na-message na sina:\n" + "\n".join(f"• {n.strip()}" for n in sent[:6]))
+    sent_lines = []
+    for ln in (res.stdout or "").splitlines():
+        m = re.search(r"\[SENT LIVE\]\s*([^(]+)\([^)]+\)(?:\s*\|\s*([^-]+))?", ln)
+        if m:
+            name_s = m.group(1).strip()
+            c_s = (m.group(2) or "").strip()
+            sent_lines.append(f"• {name_s}" + (f" ({c_s})" if c_s else ""))
+    if sent_lines:
+        print("FB 1-Shot Outreach (Air+LCL) — na-message na sina (human handoff):\n" + "\n".join(sent_lines[:6]))
     return 0
 
 
@@ -141,7 +147,7 @@ def run_alibaba_autochat() -> int:
         return res.returncode
     sent = re.findall(r"\[SENT LIVE ALIBABA\]\s*#\d+\s*([^:]+):", res.stdout or "")
     if sent:
-        print("Alibaba Outreach: na-message na sina:\n" + "\n".join(f"• {n.strip()}" for n in sent[:6]))
+        print("Alibaba 1-Shot Outreach (Air+LCL) — na-message na sina (human handoff):\n" + "\n".join(f"• {n.strip()}" for n in sent[:6]))
     return 0
 
 

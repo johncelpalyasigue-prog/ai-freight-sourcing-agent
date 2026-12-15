@@ -21,8 +21,9 @@ from alibaba_lock import alibaba_browser_lock, current_alibaba_lock_owner
 from fb_human import detect_service_modes, human_idle, human_scroll
 from fb_safety import is_automation_paused, is_junk_company_name, send_telegram_alert
 
-ROOT = Path(__file__).resolve().parents[1]
-DATA_DIR = ROOT / "data"
+from runtime_paths import APP_ROOT, DATA_DIR
+
+ROOT = APP_ROOT
 STATE_FILE = DATA_DIR / "alibaba_freight_state.json"
 LIVE_LOG_FILE = DATA_DIR / "alibaba_live.log"
 
@@ -82,6 +83,8 @@ _NON_FORWARDER_SELLER_CUES = (
     "container house", "prefab house", "modular house", "used shipping container for sale",
     "container manufacturer", "packaging box", "carton factory", "machinery co",
     "electronics factory", "apparel co", "textile co", "plastics co",
+    "desiccant", "silica gel", "moisture absorber", "container dry", "equipment co",
+    "hardware factory", "plastic factory", "packaging bag",
 )
 _OFF_LANE_ONLY_CUES = (
     "to usa only", "usa fba only", "china to nigeria", "china to ghana",

@@ -7,6 +7,7 @@ from app.services.bootstrap import get_or_create_active_campaign, get_or_create_
 from app.services.email_engine import get_today_sent_count, poll_imap_replies, send_email_message
 from app.services.llm_client import generate_contextual_reply_with_llm
 from app.services.state_machine import (
+    check_forwarder_can_contact,
     get_or_create_quote,
     refresh_quote_metrics,
     send_initial_email_outreach,
@@ -42,6 +43,16 @@ async def process_outreach_queue_tick() -> dict[str, int]:
         )
         lead = q_res.scalar_one_or_none()
         if lead is not None:
+            gate = await check_forwarder_can_contact(db, lead)
+            if not gate["can_contact"]:
+                lead.state = (
+                    ForwarderState.DISQUALIFIED_HARD
+                    if gate["reason"] == "rejected_non_freight"
+                    else ForwarderState.INITIAL_SENT
+                )
+                lead.next_followup_at = None
+                await db.commit()
+                return {"sent": 0, "followups_sent": 0}
             try:
                 await send_initial_email_outreach(db, settings, campaign, lead)
                 sent += 1
@@ -49,7 +60,9 @@ async def process_outreach_queue_tick() -> dict[str, int]:
             except Exception:
                 return {"sent": 0, "followups_sent": 0}
 
-        # 2. Check due follow-ups for non-responsive leads
+        # 2. Check due follow-ups for non-responsive leads (disabled in one-shot outreach mode)
+        if getattr(settings, "one_shot_outreach_only", True):
+            return {"sent": sent, "followups_sent": 0}
         now = datetime.now(timezone.utc)
         f_res = await db.execute(
             select(Forwarder)
@@ -113,7 +126,7 @@ async def process_outreach_queue_tick() -> dict[str, int]:
 async def poll_inbox_tick() -> int:
     async with AsyncSessionLocal() as db:
         settings = await get_or_create_settings(db)
-        if settings.automation_paused:
+        if settings.automation_paused or not getattr(settings, "inbox_watcher_enabled", False):
             return 0
         return await poll_imap_replies(db, settings)
 

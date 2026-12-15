@@ -14,10 +14,16 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-ROOT = Path(__file__).resolve().parents[3]
-DEFAULT_PLAYBOOK = ROOT / "docs" / "Learned Playbook.md"
-DEFAULT_DB = ROOT / "data" / "freight_agent.db"
-STYLE_WEIGHTS_FILE = ROOT / "data" / "style_weights.json"
+from app.config import BUNDLE_DIR, DATA_DIR, ROOT_DIR
+
+ROOT = ROOT_DIR
+DEFAULT_PLAYBOOK = (
+    (ROOT_DIR / "docs" / "Learned Playbook.md")
+    if (ROOT_DIR / "docs" / "Learned Playbook.md").exists()
+    else (BUNDLE_DIR / "docs" / "Learned Playbook.md")
+)
+DEFAULT_DB = DATA_DIR / "freight_agent.db"
+STYLE_WEIGHTS_FILE = DATA_DIR / "style_weights.json"
 
 AUTO_BEGIN = "<!-- BEGIN AUTO -->"
 AUTO_END = "<!-- END AUTO -->"

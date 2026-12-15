@@ -10,10 +10,12 @@ from pathlib import Path
 from typing import Any
 import httpx
 
-ROOT = Path(__file__).resolve().parents[1]
-PAUSE_FLAG_FILE = ROOT / "data" / "automation_paused.flag"
-FB_PAUSE_FLAG_FILE = ROOT / "data" / "fb_paused.flag"
-ALIBABA_PAUSE_FLAG_FILE = ROOT / "data" / "alibaba_paused.flag"
+from runtime_paths import APP_ROOT, DATA_DIR
+
+ROOT = APP_ROOT
+PAUSE_FLAG_FILE = DATA_DIR / "automation_paused.flag"
+FB_PAUSE_FLAG_FILE = DATA_DIR / "fb_paused.flag"
+ALIBABA_PAUSE_FLAG_FILE = DATA_DIR / "alibaba_paused.flag"
 
 _AIRLINE_OR_WRONG_COUNTRY_CUES = (
     "china airlines", "air china", "philippine airlines", "cebu pacific", "cathay pacific",
@@ -285,7 +287,7 @@ def validate_outbound_reply(reply_text: str, company_name: str, latest_inbound: 
         return False, "forbidden_chinese_outbound"
 
     wc = len(re.findall(r"[A-Za-z0-9]+", txt))
-    if wc > 58:
+    if wc > 68:
         return False, f"too_many_words({wc}w)"
 
     # STRICT TAGALOG MIRRORING LOCK: NEVER send Tagalog unless forwarder actually wrote Tagalog!
@@ -365,6 +367,52 @@ def is_automation_paused(
         except Exception:
             pass
     return False, ""
+
+
+def get_automation_policy(api_base: str | None = "http://127.0.0.1:8000") -> dict[str, Any]:
+    """
+    Reads live outreach policy from FreightAgent PH /api/settings with fail-safe shared-account defaults:
+    - one_shot_outreach_only = True  (strictly 1 message per brand-new forwarder; zero replies/follow-ups/nudges)
+    - inbox_watcher_enabled  = False (never opens Messenger or Alibaba inbox; protects workmate's unread chats)
+    - active_hours_start/end = 9..20 (Asia/Manila hour window; supports overnight wrap e.g. 20..6)
+    """
+    policy: dict[str, Any] = {
+        "one_shot_outreach_only": True,
+        "inbox_watcher_enabled": False,
+        "active_hours_start": 9,
+        "active_hours_end": 20,
+    }
+    if not api_base:
+        return policy
+    try:
+        with httpx.Client(timeout=3.5, trust_env=False) as c:
+            r = c.get(f"{api_base.rstrip('/')}/api/settings")
+            if r.status_code == 200:
+                data = r.json()
+                if "one_shot_outreach_only" in data:
+                    policy["one_shot_outreach_only"] = bool(data["one_shot_outreach_only"])
+                if "inbox_watcher_enabled" in data:
+                    policy["inbox_watcher_enabled"] = bool(data["inbox_watcher_enabled"])
+                if data.get("active_hours_start") is not None:
+                    policy["active_hours_start"] = max(0, min(23, int(data["active_hours_start"])))
+                if data.get("active_hours_end") is not None:
+                    policy["active_hours_end"] = max(0, min(23, int(data["active_hours_end"])))
+    except Exception:
+        pass
+    return policy
+
+
+def is_within_active_hours(start_hour: int, end_hour: int, current_hour: int) -> bool:
+    """
+    Returns True if current_hour (0..23) falls inside [start_hour, end_hour] inclusive.
+    Supports both daytime windows (e.g. 9..20) and overnight off-peak windows (e.g. 20..6).
+    """
+    s = int(start_hour) % 24
+    e = int(end_hour) % 24
+    h = int(current_hour) % 24
+    if s <= e:
+        return s <= h <= e
+    return h >= s or h <= e
 
 
 def send_telegram_alert(api_base: str, title: str, detail: str) -> bool:

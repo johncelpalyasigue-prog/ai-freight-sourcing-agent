@@ -22,6 +22,7 @@ from alibaba_human import (
     connect_over_cdp_with_recovery,
     find_visible_locator,
     get_alibaba_warmup_daily_cap,
+    has_prior_alibaba_outbound,
     human_alibaba_between_dm_break,
     human_read_supplier_profile,
     open_alibaba_supplier_composer,
@@ -30,7 +31,13 @@ from alibaba_human import (
 from alibaba_lock import alibaba_browser_lock, current_alibaba_lock_owner
 from alibaba_watcher import extract_contacts_from_text
 from fb_human import human_type
-from fb_safety import is_automation_paused, is_junk_company_name, send_telegram_alert, validate_outbound_reply
+from fb_safety import (
+    get_automation_policy,
+    is_automation_paused,
+    is_junk_company_name,
+    send_telegram_alert,
+    validate_outbound_reply,
+)
 
 ALIBABA_FOLLOWUP_VARIANTS = (
     "Hi! Just following up on our China-to-Philippines DDP inquiry for unbranded lighting fixtures to Baesa, Quezon City 1106. Are you able to share your standard air per kg and LCL sea per CBM rates?",
@@ -38,8 +45,10 @@ ALIBABA_FOLLOWUP_VARIANTS = (
     "Hi there, quick follow-up on our DDP shipping inquiry to Quezon City, Metro Manila 1106 (unbranded lighting fixtures). Could you share your standard airfreight and LCL sea rates?",
 )
 
-ROOT = Path(__file__).resolve().parents[1]
-LIVE_LOG_FILE = ROOT / "data" / "alibaba_live.log"
+from runtime_paths import APP_ROOT, DATA_DIR
+
+ROOT = APP_ROOT
+LIVE_LOG_FILE = DATA_DIR / "alibaba_live.log"
 
 
 def log_live(msg: str) -> None:
@@ -76,9 +85,13 @@ def run_chatter(cdp_url: str, api_base: str, max_dms: int, live: bool, daily_cap
         log_live(f"Daily Alibaba outreach cap reached ({sent_today}/{daily_cap}).")
         return {"status": "daily_cap_reached", "sent": 0}
 
+    policy = get_automation_policy(api_base)
+    one_shot_only = bool(policy.get("one_shot_outreach_only", True))
+    watch_inbox = bool(policy.get("inbox_watcher_enabled", False))
+
     client = httpx.Client(base_url=api_base, timeout=45.0, trust_env=False)
     all_fwds = client.get("/api/forwarders?limit=300").json()
-    contacted_set = set(state["contacted_ids"])
+    contacted_set = set(state["contacted_ids"]) | set(state.get("skipped_blind_form_ids") or [])
     targets = [
         f
         for f in all_fwds
@@ -188,6 +201,37 @@ def run_chatter(cdp_url: str, api_base: str, max_dms: int, live: bool, daily_cap
                         pass
                 continue
 
+            # Wait briefly for OneTalk history to hydrate, then abort if blind form or ANY prior outbound bubble exists!
+            target_page.wait_for_timeout(1800)
+            blocked_prior, prior_reason = has_prior_alibaba_outbound(
+                target_page, composer_ctx, box, reject_blind_form=one_shot_only
+            )
+            if blocked_prior:
+                if target_page is not page:
+                    try:
+                        target_page.close()
+                    except Exception:
+                        pass
+                if prior_reason.startswith("prior_outbound_bubbles"):
+                    log_live(f"  [SKIP ALREADY_MESSAGED_IN_BROWSER] #{fid} {cname}: {prior_reason} — protecting shared account!")
+                    if fid not in state["contacted_ids"]:
+                        state["contacted_ids"].append(fid)
+                        save_state(state)
+                    try:
+                        client.post(
+                            f"/api/forwarders/{fid}/mark-already-contacted",
+                            json={"reason": f"alibaba:{prior_reason}", "channel": "alibaba"},
+                        )
+                    except Exception:
+                        pass
+                else:
+                    log_live(f"  [SKIP BLIND_CONTACT_FORM] #{fid} {cname}: {prior_reason} — skipping to protect shared account.")
+                    sk = state.setdefault("skipped_blind_form_ids", [])
+                    if fid not in sk:
+                        sk.append(fid)
+                        save_state(state)
+                continue
+
             ok_send = send_alibaba_composer_message(
                 target_page, composer_ctx, box, msg_text, human_type, log_fn=log_live
             )
@@ -215,7 +259,7 @@ def run_chatter(cdp_url: str, api_base: str, max_dms: int, live: bool, daily_cap
             if idx + 1 < len(targets):
                 human_alibaba_between_dm_break(page, min_s=35.0, max_s=72.0)
 
-        if sent_count > 0 and not gate_hit:
+        if sent_count > 0 and not gate_hit and watch_inbox:
             try:
                 page.goto("https://message.alibaba.com/", wait_until="domcontentloaded", timeout=35000)
             except Exception:
@@ -263,6 +307,10 @@ def is_alibaba_followup_eligible(fwd: dict[str, Any], nudged_ids: set[int], now_
 
 def run_alibaba_followup(cdp_url: str, api_base: str, live: bool, min_hours: float = 4.0) -> dict[str, Any]:
     """Sends AT MOST 1 polite pure-English follow-up to a silent Alibaba supplier (>= 4h after opener)."""
+    policy = get_automation_policy(api_base)
+    if policy.get("one_shot_outreach_only", True):
+        log_live("[ONE-SHOT MODE] Alibaba 4h follow-up disabled — zero follow-up messages allowed.")
+        return {"status": "disabled_one_shot_mode", "sent": 0}
     paused, _ = is_automation_paused(api_base, channel="alibaba")
     if paused and live:
         return {"status": "paused_global", "sent": 0}
@@ -412,10 +460,11 @@ def run_alibaba_enrich(cdp_url: str, api_base: str, live: bool) -> dict[str, Any
             de[today] = int(de.get(today, 0)) + 1
             state["last_enrich_at"] = time.time()
             save_state(state)
-            try:
-                page.goto("https://message.alibaba.com/", wait_until="domcontentloaded", timeout=35000)
-            except Exception:
-                pass
+            if get_automation_policy(api_base).get("inbox_watcher_enabled", False):
+                try:
+                    page.goto("https://message.alibaba.com/", wait_until="domcontentloaded", timeout=35000)
+                except Exception:
+                    pass
 
     if gate_hit:
         now_utc = datetime.now(timezone.utc)

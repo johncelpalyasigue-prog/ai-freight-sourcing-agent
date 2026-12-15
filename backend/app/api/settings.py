@@ -3,6 +3,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
+from app.config import DATA_DIR
 from app.database import get_db
 from app.models import Forwarder, ForwarderState
 from app.schemas import CampaignOut, ChannelModeRequest, DashboardStatsOut, SettingsOut, SettingsUpdate
@@ -13,7 +14,6 @@ from app.services.scheduler import process_outreach_queue_tick
 from app.services.telegram_bot import send_telegram_message
 
 router = APIRouter(prefix="/api", tags=["settings-and-controls"])
-DATA_DIR = Path(__file__).resolve().parents[3] / "data"
 PAUSE_FLAG_FILE = DATA_DIR / "automation_paused.flag"
 FB_PAUSE_FLAG_FILE = DATA_DIR / "fb_paused.flag"
 ALIBABA_PAUSE_FLAG_FILE = DATA_DIR / "alibaba_paused.flag"

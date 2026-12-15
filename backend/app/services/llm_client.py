@@ -4,19 +4,14 @@ import re
 from pathlib import Path
 from typing import Any
 from openai import AsyncOpenAI
+from app.config import BUNDLE_DIR, ROOT_DIR
 from app.models import AppSettings, Campaign, Forwarder, Quote
 from app.services.chat_reviewer import review_outbound_draft
 from app.services.learning_engine import load_active_learned_rules
 from app.services.message_diversity import check_message_uniqueness, pick_recipe
 
-NEGOTIATION_SKILL_PATH = (
-    Path(__file__).resolve().parents[3]
-    / "hermes-profiles"
-    / "freight-automation"
-    / "skills"
-    / "freight-negotiation"
-    / "SKILL.md"
-)
+_SKILL_REL = Path("hermes-profiles") / "freight-automation" / "skills" / "freight-negotiation" / "SKILL.md"
+NEGOTIATION_SKILL_PATH = (ROOT_DIR / _SKILL_REL) if (ROOT_DIR / _SKILL_REL).exists() else (BUNDLE_DIR / _SKILL_REL)
 
 
 def load_product_facts_from_skill(extra_rules: list[str] | None = None) -> str:
@@ -552,10 +547,18 @@ async def generate_unique_reply_with_meta(
         else:
             fallback = build_stage2_warehouse_request(campaign, forwarder, missing_fields, language, settings.sender_name)
     elif stage == "initial_messenger":
-        fallback = (
-            "Hi! Do you handle China-to-Quezon City DDP shipping for unbranded lighting fixtures? "
-            "Could you share your Air/kg and LCL/CBM rates?"
-        )
+        if opening_mode == "one_shot_all_in_one":
+            contact_ask = "WhatsApp/Viber" if channel == "facebook" else "WhatsApp/WeChat"
+            fallback = (
+                "Hi! We regularly ship unbranded lighting fixtures (general cargo, no batteries/magnets/liquids, corrugated boxes) "
+                "from China to Baesa, Quezon City, Metro Manila 1106, Philippines via DDP (supplier delivers to your China warehouse). "
+                f"Could you share your standard Air Freight rate/kg + volumetric divisor, LCL sea rate/CBM, transit days, and China warehouse city or {contact_ask}?"
+            )
+        else:
+            fallback = (
+                "Hi! Do you handle China-to-Quezon City DDP shipping for unbranded lighting fixtures? "
+                "Could you share your Air/kg and LCL/CBM rates?"
+            )
     else:
         if channel in ("facebook", "alibaba"):
             fallback = (
@@ -625,7 +628,26 @@ async def generate_unique_reply_with_meta(
 
         if stage == "initial_messenger":
             rate_lines = "\n".join(f"- {t}" for t in recipe["shuffled_rate_topics"])
-            if opening_mode == "short_2step":
+            if opening_mode == "one_shot_all_in_one":
+                contact_ask = "WhatsApp/Viber" if channel == "facebook" else "WhatsApp/WeChat"
+                prompt = (
+                    f"Write ONE complete, self-contained, natural first-contact message (variation #{recipe['nonce']}-{attempt}) "
+                    f"to freight forwarder '{forwarder.company_name}' in pure International English.\n"
+                    f"Style: {recipe['instruction']}\n"
+                    f"GOAL (STRICTLY 34 to 55 WORDS MAX — 2 short natural sentences ONLY, NO bullet list!):\n"
+                    f"This is our ONLY automated message (our human team will handle their reply), so give key cargo/route facts upfront AND ask for Air + LCL rates cleanly:\n"
+                    f"- Cargo: unbranded lighting fixtures (general cargo: no batteries, magnets, or liquids; corrugated boxes)\n"
+                    f"- Route: our China supplier drops off at their China warehouse -> DDP delivery to Baesa, Quezon City, Metro Manila 1106, Philippines\n"
+                    f"- Ask ONLY for: standard Air Freight rate/kg (+ volumetric divisor), LCL sea rate/CBM (pro-rata?), transit days, and their China warehouse city / {contact_ask} or rate card.\n"
+                    f"STRICT RULES:\n"
+                    f"- MAX 55 WORDS. Pure International English ONLY (NO Tagalog 'po', NO Chinese, NEVER abbreviate 'QC' alone — write 'Quezon City'!).\n"
+                    f"- Air Freight + LCL Sea ONLY (NEVER mention FCL, 20ft, 40ft, or 40HQ).\n"
+                    f"- NEVER mention 'HC' or 'HC Warehouse', NEVER invent weights/dimensions/volumes/photos/packing lists, NEVER say cargo is ready to book.\n"
+                    f"- NEVER use 'Dear ... Team', 'Best regards', or formal email sign-offs.\n"
+                    f"{neg_block}{retry_feedback}"
+                    f"Return ONLY the message text."
+                )
+            elif opening_mode == "short_2step":
                 prompt = (
                     f"Write ONE super-short, natural greeting & first inquiry (variation #{recipe['nonce']}-{attempt}) "
                     f"to freight forwarder '{forwarder.company_name}' in pure International English.\n"

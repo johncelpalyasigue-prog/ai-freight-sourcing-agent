@@ -430,6 +430,65 @@ def _count_right_bubbles(composer_ctx: Any) -> int:
         return 0
 
 
+def is_alibaba_inquiry_form(target_page: Any, composer_ctx: Any, box: Any) -> bool:
+    """True when Alibaba opened the blind Contact Supplier inquiry form (no visible chat history)."""
+    ctx_url = (getattr(composer_ctx, "url", None) or getattr(target_page, "url", None) or "").lower()
+    try:
+        box_id = (box.get_attribute("id") or "").lower()
+    except Exception:
+        box_id = ""
+    return ("msgsend/contact" in ctx_url) or (box_id == "inquiry-content")
+
+
+def count_alibaba_outbound_bubbles(composer_ctx: Any) -> int:
+    """Counts real buyer outbound bubbles in OneTalk chat, ignoring auto-attached product card previews."""
+    try:
+        return int(
+            composer_ctx.evaluate(
+                """() => {
+                  const nodes = Array.from(document.querySelectorAll('.message-item-wrapper.item-right'));
+                  let count = 0;
+                  for (const n of nodes) {
+                    const cls = (n.className || '').toString().toLowerCase();
+                    if (cls.includes('card')) continue;
+                    const r = n.getBoundingClientRect();
+                    if (r.width <= 0 || r.height <= 0) continue;
+                    const txt = (n.innerText || '').trim();
+                    const hasImg = Boolean(n.querySelector('img'));
+                    if (txt.length >= 2 || hasImg) count++;
+                  }
+                  return count;
+                }"""
+            )
+            or 0
+        )
+    except Exception:
+        return _count_right_bubbles(composer_ctx)
+
+
+def has_prior_alibaba_outbound(
+    target_page: Any,
+    composer_ctx: Any,
+    box: Any,
+    *,
+    reject_blind_form: bool = True,
+) -> tuple[bool, str]:
+    """
+    LIVE BROWSER WORKMATE-SAFE GUARD for Alibaba:
+    - If Alibaba opened a blind Contact Supplier form (no chat history visible) and reject_blind_form=True,
+      blocks sending so we never blindly message a supplier the workmate already contacted.
+    - Otherwise checks OneTalk chat history for ANY existing outbound buyer bubble (.item-right).
+    """
+    if is_alibaba_inquiry_form(target_page, composer_ctx, box):
+        if reject_blind_form:
+            return True, "blind_contact_form_no_history"
+        return False, "inquiry_form_allowed"
+    prior_cnt = count_alibaba_outbound_bubbles(composer_ctx)
+    if prior_cnt > 0:
+        return True, f"prior_outbound_bubbles({prior_cnt})"
+    return False, "clean_empty_chat"
+
+
 def _is_alibaba_send_confirmed(
     target_page: Any,
     composer_ctx: Any,

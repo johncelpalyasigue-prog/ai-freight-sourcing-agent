@@ -14,12 +14,14 @@ from pathlib import Path
 from typing import Any
 import httpx
 from playwright.sync_api import sync_playwright
+from fb_contacts import parse_contacts_from_text_and_links
 from fb_lock import current_lock_owner, fb_browser_lock
 from fb_human import NON_FREIGHT_RED_FLAGS, detect_service_modes, human_return_home, human_scroll
 from fb_safety import is_automation_paused, is_irrelevant_fb_page, send_telegram_alert
 
-ROOT = Path(__file__).resolve().parents[1]
-DATA_DIR = ROOT / "data"
+from runtime_paths import APP_ROOT, DATA_DIR
+
+ROOT = APP_ROOT
 STATE_FILE = DATA_DIR / "fb_freight_state.json"
 LIVE_LOG_FILE = DATA_DIR / "fb_harvester_live.log"
 
@@ -107,21 +109,16 @@ def clean_phone(raw: str) -> str:
 
 
 def extract_post_contacts(text: str) -> dict[str, Any]:
-    emails = list(dict.fromkeys(e.lower() for e in EMAIL_RE.findall(text)))
-    phones = [clean_phone(p) for p in PH_PHONE_RE.findall(text)] + [
-        clean_phone(p) for p in CN_PHONE_RE.findall(text)
-    ]
-    phones = list(dict.fromkeys(phones))
-    wm = WECHAT_RE.search(text)
-    wechat = wm.group(1) if wm else None
-    whatsapp = phones[0] if phones else None
+    parsed = parse_contacts_from_text_and_links(text)
+    phones = list(parsed.get("phone_numbers") or [])
     has_rate_signal = bool(
         re.search(r"(?:php|₱|usd|\$|rmb|¥)\s*\d|\d+\s*(?:/kg|per\s*kg|/cbm|per\s*cbm|20ft|40ft|40hq)", text, re.I)
     )
     return {
-        "email": emails[0] if emails else None,
-        "whatsapp": whatsapp,
-        "wechat": wechat,
+        "email": parsed.get("primary_email"),
+        "whatsapp": parsed.get("whatsapp_number"),
+        "viber": parsed.get("viber_number"),
+        "wechat": parsed.get("wechat_id"),
         "phones": phones,
         "has_rate_signal": has_rate_signal,
     }
@@ -301,6 +298,18 @@ def run_harvester(
                 known_keys.add(f["primary_email"].strip().lower())
             if f.get("whatsapp_number"):
                 known_keys.add(clean_phone(f["whatsapp_number"]))
+            if f.get("website_url"):
+                wurl = f["website_url"].strip().lower()
+                if "profile.php?id=" in wurl:
+                    wurl = wurl.split("&")[0]
+                else:
+                    wurl = wurl.split("?")[0].rstrip("/")
+                if wurl and wurl not in ("https://www.facebook.com", "http://www.facebook.com"):
+                    known_keys.add(wurl)
+            if f.get("fb_page_id"):
+                known_keys.add(f"fb_id:{str(f['fb_page_id']).strip()}")
+            if f.get("fb_thread_id"):
+                known_keys.add(f"fb_id:{str(f['fb_thread_id']).strip()}")
         log_live(f"Loaded dedupe baseline: {len(existing)} existing forwarders in FreightAgent PH.")
     except Exception as exc:
         log_live(f"Warning: could not load existing forwarders from API: {exc}")
@@ -395,7 +404,10 @@ def run_harvester(
                             break
                         pname = pg["name"].strip()
                         purl = pg["url"].strip()
-                        if pname.lower() in known_keys or purl.lower() in known_keys:
+                        pid_m = re.search(r"profile\.php\?id=(\d+)", purl)
+                        pid_key = f"fb_id:{pid_m.group(1)}" if pid_m else ""
+                        purl_norm = purl.lower().split("&")[0] if "profile.php?id=" in purl.lower() else purl.lower().split("?")[0].rstrip("/")
+                        if pname.lower() in known_keys or purl.lower() in known_keys or purl_norm in known_keys or (pid_key and pid_key in known_keys):
                             continue
                         if (
                             any(bad in pname.lower() for bad in NON_FREIGHT_RED_FLAGS)
@@ -404,7 +416,6 @@ def run_harvester(
                         ):
                             log_live(f"  [SKIP IRRELEVANT PAGE] {pname} ({purl})")
                             continue
-                        pid_m = re.search(r"profile\.php\?id=(\d+)", purl)
                         modes = detect_service_modes(f"{pname} {q}") or "air"
                         payload = {
                             "company_name": pname[:200],
@@ -466,6 +477,8 @@ def run_harvester(
                             dedupe_tokens.append(contacts["email"])
                         if contacts["whatsapp"]:
                             dedupe_tokens.append(contacts["whatsapp"])
+                        if contacts.get("viber"):
+                            dedupe_tokens.append(contacts["viber"])
                         if any(tok in known_keys for tok in dedupe_tokens):
                             continue
 
@@ -480,13 +493,22 @@ def run_harvester(
                         modes = detect_service_modes(f"{author} {text}")
                         pm = re.search(r"profile\.php\?id=(\d+)", best_url)
                         fb_page_id = pm.group(1) if pm else None
+                        if fb_page_id:
+                            dedupe_tokens.append(f"fb_id:{fb_page_id}")
+                        if best_url and "/groups/" not in best_url.lower():
+                            norm_b = best_url.lower().split("&")[0] if "profile.php?id=" in best_url.lower() else best_url.lower().split("?")[0].rstrip("/")
+                            dedupe_tokens.append(norm_b)
+                        if any(tok in known_keys for tok in dedupe_tokens):
+                            continue
 
                         payload = {
                             "company_name": author[:200],
                             "website_url": best_url,
                             "primary_email": contacts["email"],
                             "whatsapp_number": contacts["whatsapp"],
+                            "viber_number": contacts.get("viber"),
                             "wechat_id": contacts["wechat"],
+                            "phone_numbers": contacts.get("phones") or [],
                             "fb_page_id": fb_page_id,
                             "service_modes": modes or None,
                             "notes": f"FB Group: {grp['name']} | Modes: {modes or 'general'} | Snippet: {text[:220]}",

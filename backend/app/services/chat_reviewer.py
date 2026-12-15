@@ -51,7 +51,7 @@ def deterministic_review(
         if _CHINESE_RE.search(txt):
             issues.append("contains_chinese_outbound")
         wc = len(re.findall(r"[A-Za-z0-9]+", txt))
-        if wc > 52:
+        if wc > 65:
             issues.append(f"too_long_{wc}w")
         inb_low = (forwarder_latest_inbound or "").lower()
         allow_tagalog = (channel == "facebook") and any(c in inb_low for c in _TAGALOG_IN_CUES)
@@ -114,7 +114,7 @@ async def review_outbound_draft(
         "4. No Repetition: Do NOT repeat 'no batteries' or 'corrugated boxes' if our previous message already said it and they didn't ask again.\n"
         "5. No Hallucinations & Inspection FAQ: Never invent payment days/prices, never mention 'HC'. Asking about cargo inspection service & fee IS ALLOWED; if they ask what kind of inspection, say simply open the box to check if the item is damaged and send photos (or a short video if they can).\n"
         "6. LCL Price Target (<= PHP 7,000/CBM, ~USD 120/CBM, ~RMB 860/CBM): NEVER praise or accept a quote above PHP 7,000/CBM (NEVER say 'sounds fair' or 'good price'). If they quoted above PHP 7,000/CBM (~USD 120/CBM), politely counter that we currently pay PHP 7,000/CBM (~USD 120/CBM) and are looking for PHP 7,000/CBM or below for recurring orders.\n"
-        "7. Concise: Strictly 12-44 words, 1-2 short natural sentences, NO bullets.\n"
+        "7. Concise: Strictly 12-58 words, 1-2 short natural sentences, NO bullets.\n"
         + (
             "8. Alibaba B2B Clarity: NEVER abbreviate 'QC' alone — always write 'Quezon City, Metro Manila 1106, Philippines'. If they mention a wrong product card/listing or are an AI assistant, politely clarify to ignore the listing and ask for standard China-to-Manila DDP Air/LCL rates or a human logistics rep.\n"
             if channel == "alibaba"

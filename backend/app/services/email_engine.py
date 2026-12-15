@@ -279,7 +279,7 @@ async def poll_imap_replies(db: AsyncSession, settings: AppSettings) -> int:
             email_message_id=msg_id or None,
             in_reply_to=item["in_reply_to"] or None,
             saved_attachments=saved_attachments,
-            auto_respond=True,
+            auto_respond=(not getattr(settings, "one_shot_outreach_only", True)),
         )
         processed += 1
 

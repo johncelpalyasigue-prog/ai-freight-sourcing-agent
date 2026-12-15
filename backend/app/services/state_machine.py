@@ -296,6 +296,45 @@ async def get_or_create_quote(db: AsyncSession, forwarder: Forwarder) -> Quote:
     return quote
 
 
+_CONTACTED_OR_TERMINAL_STATES = {
+    ForwarderState.INITIAL_SENT,
+    ForwarderState.PARTIAL_QUOTE_FOLLOWUP,
+    ForwarderState.REQUESTING_WAREHOUSE_DETAILS,
+    ForwarderState.COMPLETE_QUALIFIED,
+    ForwarderState.COMPLETE_FLAGGED,
+    ForwarderState.UNRESPONSIVE,
+    ForwarderState.DISQUALIFIED_HARD,
+}
+
+_GENERIC_CONTACT_URLS = {
+    "facebook.com",
+    "www.facebook.com",
+    "m.facebook.com",
+    "web.facebook.com",
+    "alibaba.com",
+    "www.alibaba.com",
+    "message.alibaba.com",
+}
+
+
+def _normalize_contact_url(url: str | None) -> str:
+    raw = (url or "").strip().lower()
+    if not raw:
+        return ""
+    if "profile.php?id=" in raw:
+        m = re.search(r"profile\.php\?id=(\d+)", raw)
+        return f"fb_profile:{m.group(1)}" if m else ""
+    clean = raw.split("?", 1)[0].split("#", 1)[0].rstrip("/")
+    clean = re.sub(r"^https?://", "", clean)
+    clean = re.sub(r"^www\.", "", clean)
+    if not clean or clean in _GENERIC_CONTACT_URLS:
+        return ""
+    # Generic FB group root URLs represent shared groups, not an individual forwarder
+    if "facebook.com/groups/" in clean and "/posts/" not in clean and "/permalink/" not in clean and "/user/" not in clean:
+        return ""
+    return clean
+
+
 async def send_initial_email_outreach(
     db: AsyncSession,
     settings: AppSettings,
@@ -303,6 +342,10 @@ async def send_initial_email_outreach(
     forwarder: Forwarder,
     bypass_daily_cap: bool = False,
 ) -> Message:
+    gate = await check_forwarder_can_contact(db, forwarder)
+    if not gate["can_contact"]:
+        raise RuntimeError(f"Blocked duplicate outreach: {gate['reason']}")
+
     subject, body = build_initial_bilingual_outreach(campaign, forwarder, settings.sender_name)
     msg = await send_email_message(
         db=db,
@@ -314,7 +357,10 @@ async def send_initial_email_outreach(
     )
     if msg.status in ("sent", "dry_run"):
         forwarder.state = ForwarderState.INITIAL_SENT
-        forwarder.next_followup_at = datetime.now(timezone.utc) + timedelta(hours=settings.followup_delay_hours)
+        if getattr(settings, "one_shot_outreach_only", True):
+            forwarder.next_followup_at = None
+        else:
+            forwarder.next_followup_at = datetime.now(timezone.utc) + timedelta(hours=settings.followup_delay_hours)
         await get_or_create_quote(db, forwarder)
         await db.commit()
     return msg
@@ -514,6 +560,10 @@ async def process_inbound_reply(
 
     auto_sent_message: Message | None = None
     next_action = "none"
+    one_shot_only = bool(getattr(settings, "one_shot_outreach_only", True))
+    if one_shot_only:
+        auto_respond = False
+        forwarder.next_followup_at = None
 
     if extraction.get("hard_disqualify"):
         forwarder.state = ForwarderState.DISQUALIFIED_HARD
@@ -634,29 +684,89 @@ async def process_inbound_reply(
     }
 
 
+async def check_forwarder_can_contact(
+    db: AsyncSession,
+    forwarder: Forwarder,
+) -> dict[str, Any]:
+    """
+    Single-source-of-truth DB guard ensuring we NEVER re-message any forwarder that:
+    1. already has last_contacted_at set,
+    2. is already in a contacted/terminal state,
+    3. already has ANY outbound Message row in SQLite,
+    4. was rejected as non-freight, or
+    5. shares page_id, thread_id, normalized URL, email, phone, WeChat, or company name with a contacted forwarder.
+    """
+    if forwarder.last_contacted_at is not None:
+        return {"can_contact": False, "reason": "already_contacted", "duplicate_id": forwarder.id}
+    if forwarder.state in _CONTACTED_OR_TERMINAL_STATES:
+        return {"can_contact": False, "reason": f"already_contacted_state:{forwarder.state}", "duplicate_id": forwarder.id}
+    if forwarder.fb_verified_freight is False:
+        return {"can_contact": False, "reason": "rejected_non_freight", "duplicate_id": None}
+
+    out_res = await db.execute(
+        select(Message.id)
+        .where(Message.forwarder_id == forwarder.id, Message.direction == "outbound")
+        .limit(1)
+    )
+    if out_res.scalar_one_or_none() is not None:
+        return {"can_contact": False, "reason": "already_has_outbound_message", "duplicate_id": forwarder.id}
+
+    dup = await find_duplicate_contacted_forwarder(db, forwarder)
+    if dup is not None:
+        return {
+            "can_contact": False,
+            "reason": f"duplicate_of_{dup.id}:{dup.company_name}",
+            "duplicate_id": dup.id,
+        }
+    return {"can_contact": True, "reason": "ok", "duplicate_id": None}
+
+
 async def find_duplicate_contacted_forwarder(
     db: AsyncSession,
     forwarder: Forwarder,
 ) -> Forwarder | None:
-    """Checks SQLite for another forwarder already contacted that shares fb_page_id, fb_thread_id, email, phone, or name."""
-    stmt = select(Forwarder).where(
-        Forwarder.id != forwarder.id,
-        Forwarder.last_contacted_at.is_not(None),
+    """Checks SQLite for another contacted forwarder sharing page/thread ID, URL, email, phone, WeChat, or name."""
+    outbound_ids_res = await db.execute(
+        select(Message.forwarder_id).where(Message.direction == "outbound").distinct()
     )
+    outbound_ids = {row[0] for row in outbound_ids_res.fetchall()}
+
+    stmt = select(Forwarder).where(Forwarder.id != forwarder.id)
     res = await db.execute(stmt)
-    others = list(res.scalars().all())
+    others = [
+        o
+        for o in res.scalars().all()
+        if o.last_contacted_at is not None
+        or o.state in _CONTACTED_OR_TERMINAL_STATES
+        or o.id in outbound_ids
+    ]
+
     norm_name = (forwarder.company_name or "").strip().lower()
     norm_email = (forwarder.primary_email or "").strip().lower()
     norm_wa = "".join(ch for ch in (forwarder.whatsapp_number or "") if ch.isdigit())[-10:]
+    norm_viber = "".join(ch for ch in (getattr(forwarder, "viber_number", None) or "") if ch.isdigit())[-10:]
+    norm_wechat = (forwarder.wechat_id or "").strip().lower()
+    norm_url = _normalize_contact_url(forwarder.website_url)
     for o in others:
         if forwarder.fb_page_id and o.fb_page_id and forwarder.fb_page_id == o.fb_page_id:
             return o
         if forwarder.fb_thread_id and o.fb_thread_id and forwarder.fb_thread_id == o.fb_thread_id:
             return o
+        if forwarder.fb_page_id and o.fb_thread_id and forwarder.fb_page_id == o.fb_thread_id:
+            return o
+        if forwarder.fb_thread_id and o.fb_page_id and forwarder.fb_thread_id == o.fb_page_id:
+            return o
+        if norm_url and _normalize_contact_url(o.website_url) == norm_url:
+            return o
         if norm_email and o.primary_email and norm_email == o.primary_email.strip().lower():
             return o
         o_wa = "".join(ch for ch in (o.whatsapp_number or "") if ch.isdigit())[-10:]
-        if norm_wa and len(norm_wa) >= 9 and o_wa == norm_wa:
+        o_viber = "".join(ch for ch in (getattr(o, "viber_number", None) or "") if ch.isdigit())[-10:]
+        if norm_wa and len(norm_wa) >= 9 and (o_wa == norm_wa or o_viber == norm_wa):
+            return o
+        if norm_viber and len(norm_viber) >= 9 and (o_viber == norm_viber or o_wa == norm_viber):
+            return o
+        if norm_wechat and len(norm_wechat) >= 4 and o.wechat_id and norm_wechat == o.wechat_id.strip().lower():
             return o
         if norm_name and len(norm_name) >= 5 and norm_name == (o.company_name or "").strip().lower():
             return o
@@ -747,6 +857,7 @@ async def generate_assisted_draft(
             stage = "initial_messenger"
             language = "en"
             subject = f"Inquiry ({campaign.product_name})"
+            opening_mode_use = "one_shot_all_in_one" if getattr(settings, "one_shot_outreach_only", True) else "short_2step"
             meta = await generate_unique_reply_with_meta(
                 settings=settings,
                 campaign=campaign,
@@ -757,7 +868,7 @@ async def generate_assisted_draft(
                 channel=channel,
                 recent_outbound_samples=recent_outbound,
                 thread_history=thread_history,
-                opening_mode="short_2step",
+                opening_mode=opening_mode_use,
                 extra_rules=draft_extra_rules or None,
             )
             text = meta["text"]

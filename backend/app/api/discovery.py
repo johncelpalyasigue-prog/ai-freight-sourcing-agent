@@ -14,7 +14,7 @@ from fastapi.responses import Response, StreamingResponse
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from app.api.serializers import serialize_discovery_job
-from app.config import DATA_DIR, ROOT_DIR
+from app.config import DATA_DIR, IS_FROZEN, ROOT_DIR, build_worker_cmd
 from app.database import get_db
 from app.models import DiscoveryJob
 from app.schemas import DiscoveryJobOut, DiscoveryRunRequest
@@ -193,18 +193,17 @@ async def trigger_fb_group_harvester(
 ):
     """Launches the permanent real-time scripts/fb_group_harvester.py in the background."""
     script_path = ROOT_DIR / "scripts" / "fb_group_harvester.py"
-    if not script_path.exists():
+    if not IS_FROZEN and not script_path.exists():
         raise HTTPException(status_code=404, detail="scripts/fb_group_harvester.py not found")
-    cmd = [
-        sys.executable,
-        str(script_path),
+    cmd = build_worker_cmd(
+        "fb_group_harvester.py",
         "--cdp",
         f"http://127.0.0.1:{cdp_port}",
         "--api",
         _local_api_base(),
         "--max-leads",
         str(max_leads),
-    ]
+    )
     if live:
         cmd.append("--live")
     env = {**os.environ, "NO_PROXY": "127.0.0.1,localhost"}
@@ -220,18 +219,17 @@ async def trigger_fb_auto_chatter(
 ):
     """Launches scripts/fb_auto_chatter.py to message harvested Facebook forwarders."""
     script_path = ROOT_DIR / "scripts" / "fb_auto_chatter.py"
-    if not script_path.exists():
+    if not IS_FROZEN and not script_path.exists():
         raise HTTPException(status_code=404, detail="scripts/fb_auto_chatter.py not found")
-    cmd = [
-        sys.executable,
-        str(script_path),
+    cmd = build_worker_cmd(
+        "fb_auto_chatter.py",
         "--cdp",
         f"http://127.0.0.1:{cdp_port}",
         "--api",
         _local_api_base(),
         "--max-dms",
         str(max_dms),
-    ]
+    )
     if live:
         cmd.append("--live")
     env = {**os.environ, "NO_PROXY": "127.0.0.1,localhost"}
@@ -247,23 +245,48 @@ async def trigger_fb_messenger_watcher(
 ):
     """Launches scripts/fb_messenger_watcher.py to read Messenger replies and send Step 4."""
     script_path = ROOT_DIR / "scripts" / "fb_messenger_watcher.py"
-    if not script_path.exists():
+    if not IS_FROZEN and not script_path.exists():
         raise HTTPException(status_code=404, detail="scripts/fb_messenger_watcher.py not found")
-    cmd = [
-        sys.executable,
-        str(script_path),
+    cmd = build_worker_cmd(
+        "fb_messenger_watcher.py",
         "--cdp",
         f"http://127.0.0.1:{cdp_port}",
         "--api",
         _local_api_base(),
         "--max-replies",
         str(max_replies),
-    ]
+    )
     if live:
         cmd.append("--live")
     env = {**os.environ, "NO_PROXY": "127.0.0.1,localhost"}
     subprocess.Popen(cmd, cwd=str(ROOT_DIR), env=env)
     return {"started": True, "max_replies": max_replies, "live": live, "cdp_port": cdp_port}
+
+
+@router.post("/sync-workmate-blocklist")
+async def trigger_sync_workmate_blocklist(
+    channel: str = Query("both"),
+    live: bool = Query(True),
+):
+    """Launches passive left-sidebar sync (0 clicks, 0 Seen) to import existing workmate chats as already_contacted."""
+    ch = channel.strip().lower()
+    if ch not in ("fb", "alibaba", "both"):
+        ch = "both"
+    script_path = ROOT_DIR / "scripts" / "sync_existing_chats_blocklist.py"
+    if not IS_FROZEN and not script_path.exists():
+        raise HTTPException(status_code=404, detail="scripts/sync_existing_chats_blocklist.py not found")
+    cmd = build_worker_cmd(
+        "sync_existing_chats_blocklist.py",
+        "--channel",
+        ch,
+        "--api",
+        _local_api_base(),
+    )
+    if live:
+        cmd.append("--live")
+    env = {**os.environ, "NO_PROXY": "127.0.0.1,localhost"}
+    subprocess.Popen(cmd, cwd=str(ROOT_DIR), env=env)
+    return {"started": True, "channel": ch, "live": live}
 
 
 _HERMES_JOB_META: dict[str, dict[str, str]] = {
@@ -406,18 +429,17 @@ async def trigger_alibaba_harvester(
 ):
     """Launches scripts/alibaba_harvester.py in the background on CDP :9223."""
     script_path = ROOT_DIR / "scripts" / "alibaba_harvester.py"
-    if not script_path.exists():
+    if not IS_FROZEN and not script_path.exists():
         raise HTTPException(status_code=404, detail="scripts/alibaba_harvester.py not found")
-    cmd = [
-        sys.executable,
-        str(script_path),
+    cmd = build_worker_cmd(
+        "alibaba_harvester.py",
         "--cdp",
         f"http://127.0.0.1:{cdp_port}",
         "--api",
-        "http://127.0.0.1:8000",
+        _local_api_base(),
         "--max-leads",
         str(max_leads),
-    ]
+    )
     if live:
         cmd.append("--live")
     env = {**os.environ, "NO_PROXY": "127.0.0.1,localhost"}
@@ -433,18 +455,17 @@ async def trigger_alibaba_chatter(
 ):
     """Launches scripts/alibaba_chatter.py in the background on CDP :9223."""
     script_path = ROOT_DIR / "scripts" / "alibaba_chatter.py"
-    if not script_path.exists():
+    if not IS_FROZEN and not script_path.exists():
         raise HTTPException(status_code=404, detail="scripts/alibaba_chatter.py not found")
-    cmd = [
-        sys.executable,
-        str(script_path),
+    cmd = build_worker_cmd(
+        "alibaba_chatter.py",
         "--cdp",
         f"http://127.0.0.1:{cdp_port}",
         "--api",
         _local_api_base(),
         "--max-dms",
         str(max_dms),
-    ]
+    )
     if live:
         cmd.append("--live")
     env = {**os.environ, "NO_PROXY": "127.0.0.1,localhost"}
@@ -460,18 +481,17 @@ async def trigger_alibaba_watcher(
 ):
     """Launches scripts/alibaba_watcher.py in the background on CDP :9223."""
     script_path = ROOT_DIR / "scripts" / "alibaba_watcher.py"
-    if not script_path.exists():
+    if not IS_FROZEN and not script_path.exists():
         raise HTTPException(status_code=404, detail="scripts/alibaba_watcher.py not found")
-    cmd = [
-        sys.executable,
-        str(script_path),
+    cmd = build_worker_cmd(
+        "alibaba_watcher.py",
         "--cdp",
         f"http://127.0.0.1:{cdp_port}",
         "--api",
         _local_api_base(),
         "--max-replies",
         str(max_replies),
-    ]
+    )
     if live:
         cmd.append("--live")
     env = {**os.environ, "NO_PROXY": "127.0.0.1,localhost"}

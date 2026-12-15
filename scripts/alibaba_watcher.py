@@ -36,6 +36,7 @@ from alibaba_lock import alibaba_browser_lock, current_alibaba_lock_owner
 from fb_human import human_idle, human_type
 from fb_safety import (
     detect_needs_human_escalation,
+    get_automation_policy,
     is_ack_or_checking_only,
     is_automation_paused,
     is_checking_hold_tail,
@@ -43,8 +44,10 @@ from fb_safety import (
     validate_outbound_reply,
 )
 
-ROOT = Path(__file__).resolve().parents[1]
-LIVE_LOG_FILE = ROOT / "data" / "alibaba_live.log"
+from runtime_paths import APP_ROOT, DATA_DIR
+
+ROOT = APP_ROOT
+LIVE_LOG_FILE = DATA_DIR / "alibaba_live.log"
 
 _ALIBABA_AI_BOT_CUES = (
     "shipping lookup returned",
@@ -341,6 +344,11 @@ def merge_alibaba_conversations(unread_items: list[dict[str, Any]], all_items: l
 
 
 def run_watcher(cdp_url: str, api_base: str, max_replies: int, live: bool) -> dict[str, Any]:
+    policy = get_automation_policy(api_base)
+    one_shot_only = bool(policy.get("one_shot_outreach_only", True))
+    if not policy.get("inbox_watcher_enabled", False):
+        log_live("[SHARED-ACCOUNT SAFE] Alibaba Inbox Watcher is OFF (protects workmate chats & unread badges).")
+        return {"status": "watcher_disabled_shared_account", "processed": 0, "sent": 0}
     paused, p_src = is_automation_paused(api_base, channel="alibaba")
     if paused and live:
         log_live(f"Global Pause active ({p_src}). Skipping live Alibaba watcher.")
@@ -478,8 +486,8 @@ def run_watcher(cdp_url: str, api_base: str, max_replies: int, live: bool) -> di
                         ),
                         None,
                     )
-                if not matched:
-                    # Auto-capture genuine inbound / RFQ Alibaba freight forwarders (strictly skips LED/product spam!)
+                if not matched and not one_shot_only:
+                    # Auto-capture genuine inbound / RFQ Alibaba freight forwarders (disabled in one-shot shared-account mode!)
                     cand_cname = pick_inbound_company_name(item.get("lines") or [], item.get("data_name") or "")
                     if is_inbound_alibaba_freight_lead(cand_cname, item.get("full_text") or ""):
                         try:
@@ -719,6 +727,11 @@ def run_watcher(cdp_url: str, api_base: str, max_replies: int, live: bool) -> di
                 last_bubble = burst[-1] if burst else ""
                 if not att and is_checking_hold_tail(last_bubble):
                     log_live(f"[WAIT_CHECKING_TAIL] {cname}: parsed facts, pausing reply because last msg is hold ({last_bubble[:80]!r}).")
+                    continue
+
+                # Strict one-shot outreach mode: parse inbound reply silently, NEVER send a 2nd message!
+                if one_shot_only:
+                    log_live(f"[ONE-SHOT READ-ONLY] Parsed Alibaba reply from {cname} (state={new_state}) — zero outbound reply sent.")
                     continue
 
                 turns = int(state["reply_counts"].get(str(fid), 0))

@@ -15,15 +15,17 @@ from pathlib import Path
 from typing import Any
 import httpx
 from fb_safety import is_automation_paused
+from runtime_paths import APP_ROOT, DATA_DIR, find_chrome_exe
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = APP_ROOT
 BACKEND_DIR = ROOT / "backend"
 UVICORN_EXE = BACKEND_DIR / ".venv" / "Scripts" / "uvicorn.exe"
 CHROME_BAT = ROOT / "launch_fb_browser.bat"
 ALIBABA_CHROME_BAT = ROOT / "launch_alibaba_browser.bat"
+FB_PROFILE_DIR = Path(r"C:\SBAutomation\FreightFB")
 ALIBABA_PROFILE_DIR = Path(r"C:\SBAutomation\FreightAlibaba")
-STATE_FILE = ROOT / "data" / "fb_freight_state.json"
-ALIBABA_STATE_FILE = ROOT / "data" / "alibaba_freight_state.json"
+STATE_FILE = DATA_DIR / "fb_freight_state.json"
+ALIBABA_STATE_FILE = DATA_DIR / "alibaba_freight_state.json"
 
 DETACHED_FLAGS = (
     (subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP)
@@ -81,10 +83,16 @@ def restart_backend() -> bool:
 
 
 def restart_chrome_cdp() -> bool:
-    if not CHROME_BAT.exists():
-        return False
+    if CHROME_BAT.exists():
+        cmd = ["cmd", "/c", str(CHROME_BAT)]
+    else:
+        chrome_exe = find_chrome_exe()
+        if not chrome_exe:
+            return False
+        FB_PROFILE_DIR.mkdir(parents=True, exist_ok=True)
+        cmd = [chrome_exe, f"--user-data-dir={FB_PROFILE_DIR}", "--remote-debugging-port=9222", "--no-first-run", "https://www.facebook.com/"]
     subprocess.Popen(
-        ["cmd", "/c", str(CHROME_BAT)],
+        cmd,
         cwd=str(ROOT),
         creationflags=DETACHED_FLAGS,
         stdout=subprocess.DEVNULL,
@@ -111,10 +119,17 @@ def active_alibaba_pause(state_path: Path = ALIBABA_STATE_FILE) -> str | None:
 
 
 def restart_alibaba_cdp() -> bool:
-    if not ALIBABA_CHROME_BAT.exists() or not ALIBABA_PROFILE_DIR.exists():
+    if not ALIBABA_PROFILE_DIR.exists():
         return False
+    if ALIBABA_CHROME_BAT.exists():
+        cmd = ["cmd", "/c", str(ALIBABA_CHROME_BAT)]
+    else:
+        chrome_exe = find_chrome_exe()
+        if not chrome_exe:
+            return False
+        cmd = [chrome_exe, f"--user-data-dir={ALIBABA_PROFILE_DIR}", "--remote-debugging-port=9223", "--no-first-run", "https://www.alibaba.com/"]
     subprocess.Popen(
-        ["cmd", "/c", str(ALIBABA_CHROME_BAT)],
+        cmd,
         cwd=str(ROOT),
         creationflags=DETACHED_FLAGS,
         stdout=subprocess.DEVNULL,

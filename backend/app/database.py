@@ -1,7 +1,10 @@
 from collections.abc import AsyncGenerator
+from datetime import datetime
+from pathlib import Path
+import sqlite3
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.orm import DeclarativeBase
-from app.config import env_settings
+from app.config import DATA_DIR, env_settings
 
 
 class Base(DeclarativeBase):
@@ -45,6 +48,7 @@ async def init_db() -> None:
                 ("service_modes", "ALTER TABLE forwarders ADD COLUMN service_modes VARCHAR(64)"),
                 ("fb_verified_freight", "ALTER TABLE forwarders ADD COLUMN fb_verified_freight BOOLEAN"),
                 ("nudge_count", "ALTER TABLE forwarders ADD COLUMN nudge_count INTEGER DEFAULT 0"),
+                ("viber_number", "ALTER TABLE forwarders ADD COLUMN viber_number VARCHAR(100)"),
             ]
             for col_name, ddl in migrations:
                 if col_name not in existing_cols:
@@ -68,7 +72,51 @@ async def init_db() -> None:
             s_migrations = [
                 ("fb_enabled", "ALTER TABLE app_settings ADD COLUMN fb_enabled BOOLEAN DEFAULT 1"),
                 ("alibaba_enabled", "ALTER TABLE app_settings ADD COLUMN alibaba_enabled BOOLEAN DEFAULT 1"),
+                ("one_shot_outreach_only", "ALTER TABLE app_settings ADD COLUMN one_shot_outreach_only BOOLEAN DEFAULT 1"),
+                ("inbox_watcher_enabled", "ALTER TABLE app_settings ADD COLUMN inbox_watcher_enabled BOOLEAN DEFAULT 0"),
+                ("active_hours_start", "ALTER TABLE app_settings ADD COLUMN active_hours_start INTEGER DEFAULT 9"),
+                ("active_hours_end", "ALTER TABLE app_settings ADD COLUMN active_hours_end INTEGER DEFAULT 20"),
             ]
             for col_name, ddl in s_migrations:
                 if col_name not in s_cols:
                     await conn.execute(text(ddl))
+
+
+def backup_sqlite_daily(db_path: Path | None = None, retain_days: int = 7) -> Path | None:
+    """
+    Creates a safe online SQLite backup once per calendar day under data/backups/
+    and prunes backups older than retain_days. Zero disruption to active connections.
+    """
+    src = db_path or (DATA_DIR / "freight_agent.db")
+    if not src.exists():
+        return None
+    backups_dir = src.parent / "backups"
+    backups_dir.mkdir(parents=True, exist_ok=True)
+    today = datetime.now().strftime("%Y-%m-%d")
+    dest = backups_dir / f"{src.stem}_{today}.db"
+    if not dest.exists():
+        tmp = dest.with_suffix(".tmp")
+        src_conn = None
+        dst_conn = None
+        try:
+            src_conn = sqlite3.connect(str(src), timeout=10.0)
+            dst_conn = sqlite3.connect(str(tmp))
+            src_conn.backup(dst_conn)
+        except Exception:
+            tmp.unlink(missing_ok=True)
+            return None
+        finally:
+            if dst_conn is not None:
+                dst_conn.close()
+            if src_conn is not None:
+                src_conn.close()
+        tmp.replace(dest)
+
+    # Prune old backups beyond retain_days (keep newest retain_days files)
+    existing = sorted(backups_dir.glob(f"{src.stem}_*.db"), key=lambda p: p.name, reverse=True)
+    for stale in existing[max(1, int(retain_days)) :]:
+        try:
+            stale.unlink(missing_ok=True)
+        except Exception:
+            pass
+    return dest

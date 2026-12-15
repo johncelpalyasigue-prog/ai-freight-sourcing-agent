@@ -1,13 +1,28 @@
+import sys
 from pathlib import Path
 from pydantic import field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
-ROOT_DIR = Path(__file__).resolve().parents[2]
+IS_FROZEN = bool(getattr(sys, "frozen", False))
+ROOT_DIR = Path(sys.executable).resolve().parent if IS_FROZEN else Path(__file__).resolve().parents[2]
+BUNDLE_DIR = Path(getattr(sys, "_MEIPASS", ROOT_DIR)) if IS_FROZEN else ROOT_DIR
 DATA_DIR = ROOT_DIR / "data"
 ATTACHMENTS_DIR = DATA_DIR / "attachments"
+FRONTEND_DIST = (
+    (ROOT_DIR / "frontend" / "dist")
+    if (ROOT_DIR / "frontend" / "dist").exists()
+    else (BUNDLE_DIR / "frontend" / "dist")
+)
 DATA_DIR.mkdir(parents=True, exist_ok=True)
 ATTACHMENTS_DIR.mkdir(parents=True, exist_ok=True)
+
+
+def build_worker_cmd(script_filename: str, *args: str) -> list[str]:
+    """Returns subprocess command for worker scripts in both source and frozen PyInstaller .exe modes."""
+    if IS_FROZEN:
+        return [sys.executable, "--worker", Path(script_filename).stem, *args]
+    return [sys.executable, str(ROOT_DIR / "scripts" / script_filename), *args]
 
 
 class EnvSettings(BaseSettings):
@@ -39,6 +54,10 @@ class EnvSettings(BaseSettings):
 
     dry_run_mode: bool = True
     automation_paused: bool = False
+    one_shot_outreach_only: bool = True
+    inbox_watcher_enabled: bool = False
+    active_hours_start: int = 9
+    active_hours_end: int = 20
     daily_email_limit: int = 20
     max_followups: int = 2
     followup_delay_hours: int = 48

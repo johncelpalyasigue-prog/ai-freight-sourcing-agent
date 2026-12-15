@@ -12,11 +12,10 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 from app.api import campaigns, discovery, export, forwarders, settings
-from app.database import AsyncSessionLocal, init_db
+from app.config import FRONTEND_DIST
+from app.database import AsyncSessionLocal, backup_sqlite_daily, init_db
 from app.services.bootstrap import get_or_create_active_campaign, get_or_create_settings
 from app.services.scheduler import start_scheduler, stop_scheduler
-
-FRONTEND_DIST = Path(__file__).resolve().parents[2] / "frontend" / "dist"
 
 
 def _auth_cookie_token() -> str:
@@ -48,6 +47,7 @@ def _check_basic_auth(auth_header: str | None, cookie_val: str | None = None) ->
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     await init_db()
+    backup_sqlite_daily()
     async with AsyncSessionLocal() as db:
         await get_or_create_settings(db)
         await get_or_create_active_campaign(db)

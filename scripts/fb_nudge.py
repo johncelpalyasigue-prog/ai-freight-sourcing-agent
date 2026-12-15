@@ -60,8 +60,11 @@ def run_48h_nudges(
     save_state_fn: Callable[[dict[str, Any]], None],
     live: bool,
     max_nudges: int = 2,
+    one_shot_outreach_only: bool = True,
 ) -> int:
-    """Sends at most ONE super-short polite bump to forwarders silent for >=48 hours."""
+    """Sends at most ONE super-short polite bump to forwarders silent for >=48 hours (disabled in one-shot mode)."""
+    if one_shot_outreach_only:
+        return 0
     eligible = [f for f in forwarders if is_nudge_eligible(f)][:max_nudges]
     if not eligible:
         return 0

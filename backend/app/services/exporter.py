@@ -23,6 +23,7 @@ EXPORT_COLUMNS = [
     "Email",
     "Phone",
     "WhatsApp",
+    "Viber",
     "WeChat",
     "Telegram",
     "LCL Rate / CBM",
@@ -50,13 +51,27 @@ EXPORT_COLUMNS = [
     "Website",
 ]
 
+CONTACTS_EXPORT_COLUMNS = [
+    "Company Name",
+    "Source Channel",
+    "Status",
+    "WhatsApp",
+    "Viber",
+    "Phone / Mobile",
+    "WeChat",
+    "Email",
+    "Airfreight Rate / kg",
+    "LCL Rate / CBM",
+    "Page / Store URL",
+]
+
 COL_FLAG_MAP = {
-    13: "lcl_price_target",
-    15: "lcl_pro_rata",
-    23: "free_inspection",
-    24: "fragile_tape",
-    25: "ddp",
-    26: "cod",
+    EXPORT_COLUMNS.index("LCL vs 7K Target") + 1: "lcl_price_target",
+    EXPORT_COLUMNS.index("Pro-Rata") + 1: "lcl_pro_rata",
+    EXPORT_COLUMNS.index("Cargo Inspection") + 1: "free_inspection",
+    EXPORT_COLUMNS.index("Fragile Tape") + 1: "fragile_tape",
+    EXPORT_COLUMNS.index("DDP to Baesa QC") + 1: "ddp",
+    EXPORT_COLUMNS.index("COD (Delivery First)") + 1: "cod",
 }
 
 
@@ -138,8 +153,9 @@ def _row_values(fwd: Forwarder) -> tuple[list[str], dict[str, str]]:
         rating_str,
         fwd.maps_address or "",
         fwd.primary_email or "",
-        phones[0] if phones else "",
+        ", ".join(phones[:3]) if phones else "",
         fwd.whatsapp_number or "",
+        getattr(fwd, "viber_number", None) or "",
         fwd.wechat_id or "",
         fwd.telegram_handle or "",
         (f"{q.lcl_currency or ''} {q.lcl_rate_per_cbm}".strip() if (q and q.lcl_rate_per_cbm) else ""),
@@ -216,6 +232,54 @@ def _is_excluded(fwd: Forwarder) -> bool:
     return fwd.state in (ForwarderState.DISQUALIFIED_HARD, "DISQUALIFIED")
 
 
+def _populate_contacts_sheet(ws, rows: Sequence[Forwarder]) -> None:
+    ws.append(CONTACTS_EXPORT_COLUMNS)
+    for col_idx in range(1, len(CONTACTS_EXPORT_COLUMNS) + 1):
+        cell = ws.cell(row=1, column=col_idx)
+        cell.fill = FILL_HEADER
+        cell.font = FONT_HEADER
+        cell.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+
+    for fwd in rows:
+        phones = json.loads(fwd.phone_numbers_json) if getattr(fwd, "phone_numbers_json", None) else []
+        wa = getattr(fwd, "whatsapp_number", None) or ""
+        viber = getattr(fwd, "viber_number", None) or ""
+        wechat = getattr(fwd, "wechat_id", None) or ""
+        email = getattr(fwd, "primary_email", None) or ""
+        if not (wa or viber or phones or wechat or email):
+            continue
+        q = getattr(fwd, "quote", None)
+        ws.append(
+            [
+                fwd.company_name,
+                fwd.source or "",
+                fwd.state,
+                wa,
+                viber,
+                ", ".join(phones[:3]),
+                wechat,
+                email,
+                (q.air_rate_per_kg or "") if q else "",
+                (f"{q.lcl_currency or ''} {q.lcl_rate_per_cbm}".strip() if (q and q.lcl_rate_per_cbm) else ""),
+                fwd.website_url or "",
+            ]
+        )
+        r_idx = ws.max_row
+        for c_idx in range(1, len(CONTACTS_EXPORT_COLUMNS) + 1):
+            ws.cell(row=r_idx, column=c_idx).alignment = Alignment(vertical="top", wrap_text=True)
+
+    ws.freeze_panes = "B2"
+    ws.auto_filter.ref = ws.dimensions
+    for col in ws.columns:
+        max_len = 12
+        col_letter = col[0].column_letter
+        for cell in col:
+            val_len = len(str(cell.value or ""))
+            if val_len > max_len:
+                max_len = val_len
+        ws.column_dimensions[col_letter].width = min(max_len + 4, 44)
+
+
 def generate_excel_bytes(forwarders: Sequence[Forwarder]) -> bytes:
     wb = openpyxl.Workbook()
     active = [f for f in forwarders if not _is_excluded(f)]
@@ -224,6 +288,9 @@ def generate_excel_bytes(forwarders: Sequence[Forwarder]) -> bytes:
     ws_active = wb.active
     ws_active.title = "Active Forwarder Comparison"
     _populate_sheet(ws_active, active)
+
+    ws_contacts = wb.create_sheet(title="Contacts Ready (WA & Viber)")
+    _populate_contacts_sheet(ws_contacts, active)
 
     if excluded:
         ws_excl = wb.create_sheet(title="Excluded or Disqualified")

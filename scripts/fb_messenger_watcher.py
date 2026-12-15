@@ -28,6 +28,7 @@ from fb_nudge import run_48h_nudges
 from fb_safety import (
     close_floating_chat_popups,
     detect_needs_human_escalation,
+    get_automation_policy,
     is_ack_or_checking_only,
     is_automation_paused,
     is_checking_hold_tail,
@@ -36,8 +37,9 @@ from fb_safety import (
     verify_messenger_recipient,
 )
 
-ROOT = Path(__file__).resolve().parents[1]
-DATA_DIR = ROOT / "data"
+from runtime_paths import APP_ROOT, DATA_DIR
+
+ROOT = APP_ROOT
 STATE_FILE = DATA_DIR / "fb_freight_state.json"
 LIVE_LOG_FILE = DATA_DIR / "fb_harvester_live.log"
 
@@ -333,6 +335,11 @@ def send_messenger_reply(page, text: str, expected_company: str = "", expected_t
 
 def run_watcher(cdp_url: str, api_base: str, max_replies: int, live: bool) -> dict[str, Any]:
     run_id = f"fbwatch-{datetime.now().strftime('%Y%m%d-%H%M%S')}"
+    policy = get_automation_policy(api_base)
+    one_shot_only = bool(policy.get("one_shot_outreach_only", True))
+    if not policy.get("inbox_watcher_enabled", False):
+        log_live("[SHARED-ACCOUNT SAFE] FB Inbox Watcher is OFF (protects workmate chats & unread badges).")
+        return {"run_id": run_id, "status": "watcher_disabled_shared_account", "messages_drafted_or_sent": 0}
     paused, p_src = is_automation_paused(api_base, channel="facebook")
     if paused and live:
         log_live(f"Global Pause active ({p_src}). Skipping live watcher run.")
@@ -687,6 +694,12 @@ def run_watcher(cdp_url: str, api_base: str, max_replies: int, live: bool) -> di
                     log_live(f"[WAIT_CHECKING_TAIL] {matched['company_name']} (thread={tid}): parsed facts, pausing reply on hold ({last_fb_bubble[:70]!r}).")
                     continue
 
+                # Strict one-shot outreach mode: parse inbound reply silently, NEVER send a 2nd message!
+                if one_shot_only:
+                    log_live(f"[ONE-SHOT READ-ONLY] Parsed reply from {matched['company_name']} (state={new_state}) — zero outbound reply sent.")
+                    findings.append(f"[READ-ONLY PARSED] {matched['company_name']} ({new_state})")
+                    continue
+
                 # Agentic contextual reply via Qwen 3.8 Flash for BOTH Partial Follow-up AND Step 4 Warehouse Details!
                 thread_replies_so_far = int(state["thread_reply_counts"].get(tid, 0))
                 if new_state in ("PARTIAL_QUOTE_FOLLOWUP", "REQUESTING_WAREHOUSE_DETAILS") and thread_replies_so_far < 10:
@@ -801,7 +814,7 @@ def run_watcher(cdp_url: str, api_base: str, max_replies: int, live: bool) -> di
                         else:
                             log_live(f"[DRY-RUN CLOSING] {matched['company_name']}: {closing_msg}")
 
-        if not checkpoint_hit and (not live or (sent_today + messages_sent) < max_replies):
+        if not one_shot_only and not checkpoint_hit and (not live or (sent_today + messages_sent) < max_replies):
             nudges_sent = run_48h_nudges(
                 page=page,
                 client=client,
@@ -812,6 +825,7 @@ def run_watcher(cdp_url: str, api_base: str, max_replies: int, live: bool) -> di
                 save_state_fn=save_state,
                 live=live,
                 max_nudges=min(2, max(1, max_replies - messages_sent)),
+                one_shot_outreach_only=one_shot_only,
             )
             if nudges_sent:
                 messages_sent += nudges_sent

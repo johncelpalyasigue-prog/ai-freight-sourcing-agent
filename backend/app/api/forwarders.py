@@ -1,4 +1,5 @@
 from datetime import datetime, timedelta, timezone
+import json
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -14,6 +15,7 @@ from app.schemas import (
     ForwarderOut,
     ForwarderUpdate,
     ManualEmailSendRequest,
+    MarkAlreadyContactedRequest,
     MessageOut,
     QuoteOut,
     QuoteUpdate,
@@ -24,6 +26,7 @@ from app.services.discovery import extract_root_domain
 from app.services.email_engine import send_email_message
 from app.services.llm_client import generate_contextual_reply_with_llm
 from app.services.state_machine import (
+    check_forwarder_can_contact,
     generate_assisted_draft,
     get_or_create_quote,
     process_inbound_reply,
@@ -76,10 +79,13 @@ async def create_forwarder_manual(payload: ForwarderCreate, db: AsyncSession = D
 
     if payload.primary_email:
         state = ForwarderState.OUTREACH_QUEUED if payload.queue_outreach else ForwarderState.CONTACT_EXTRACTED
-    elif payload.whatsapp_number or payload.wechat_id or payload.telegram_handle:
+    elif payload.whatsapp_number or payload.viber_number or payload.wechat_id or payload.telegram_handle:
         state = ForwarderState.ASSISTED_READY
     else:
         state = ForwarderState.DISCOVERED
+
+    cleaned_phones = [p.strip() for p in (payload.phone_numbers or []) if p and p.strip()]
+    dedup_phones = list(dict.fromkeys(cleaned_phones))
 
     fwd = Forwarder(
         campaign_id=cid,
@@ -89,8 +95,10 @@ async def create_forwarder_manual(payload: ForwarderCreate, db: AsyncSession = D
         source="manual",
         primary_email=payload.primary_email.strip() if payload.primary_email else None,
         whatsapp_number=payload.whatsapp_number.strip() if payload.whatsapp_number else None,
+        viber_number=payload.viber_number.strip() if payload.viber_number else None,
         wechat_id=payload.wechat_id.strip() if payload.wechat_id else None,
         telegram_handle=payload.telegram_handle.strip() if payload.telegram_handle else None,
+        phone_numbers_json=json.dumps(dedup_phones, ensure_ascii=False),
         fb_page_id=payload.fb_page_id.strip() if payload.fb_page_id else None,
         fb_thread_id=payload.fb_thread_id.strip() if payload.fb_thread_id else None,
         service_modes=payload.service_modes.strip() if payload.service_modes else None,
@@ -139,16 +147,26 @@ async def update_forwarder_contact(
     if fwd is None:
         raise HTTPException(status_code=404, detail="Forwarder not found")
     data = payload.model_dump(exclude_unset=True)
+    incoming_phones = data.pop("phone_numbers", None)
     for k, v in data.items():
         if isinstance(v, str):
             v = v.strip() or None
         setattr(fwd, k, v)
+    if incoming_phones is not None:
+        try:
+            existing_phones = json.loads(fwd.phone_numbers_json or "[]")
+            if not isinstance(existing_phones, list):
+                existing_phones = []
+        except Exception:
+            existing_phones = []
+        merged = list(dict.fromkeys([str(p).strip() for p in (existing_phones + list(incoming_phones)) if p and str(p).strip()]))
+        fwd.phone_numbers_json = json.dumps(merged, ensure_ascii=False)
     if "website_url" in data:
         fwd.domain = extract_root_domain(fwd.website_url)
     if fwd.state == ForwarderState.DISCOVERED:
         if fwd.primary_email:
             fwd.state = ForwarderState.CONTACT_EXTRACTED
-        elif fwd.whatsapp_number or fwd.wechat_id or fwd.telegram_handle:
+        elif fwd.whatsapp_number or fwd.viber_number or fwd.wechat_id or fwd.telegram_handle:
             fwd.state = ForwarderState.ASSISTED_READY
     await db.commit()
     await db.refresh(fwd)
@@ -164,10 +182,15 @@ async def bulk_queue_forwarders(payload: BulkQueueRequest, db: AsyncSession = De
         stmt = stmt.where(Forwarder.state.in_([ForwarderState.CONTACT_EXTRACTED, ForwarderState.DISCOVERED]))
     res = await db.execute(stmt)
     items = list(res.scalars().all())
+    queued = 0
     for f in items:
+        gate = await check_forwarder_can_contact(db, f)
+        if not gate["can_contact"]:
+            continue
         f.state = ForwarderState.OUTREACH_QUEUED
+        queued += 1
     await db.commit()
-    return {"queued": len(items)}
+    return {"queued": queued}
 
 
 @router.delete("/{forwarder_id}")
@@ -288,24 +311,53 @@ async def send_manual_email(
 
 @router.get("/{forwarder_id}/can-contact")
 async def can_contact_forwarder(forwarder_id: int, db: AsyncSession = Depends(get_db)):
-    from app.services.state_machine import find_duplicate_contacted_forwarder
-
     res = await db.execute(select(Forwarder).where(Forwarder.id == forwarder_id))
     fwd = res.scalar_one_or_none()
     if fwd is None:
         raise HTTPException(status_code=404, detail="Forwarder not found")
-    if fwd.last_contacted_at is not None:
-        return {"can_contact": False, "reason": "already_contacted", "duplicate_id": fwd.id}
-    if fwd.fb_verified_freight is False:
-        return {"can_contact": False, "reason": "rejected_non_freight", "duplicate_id": None}
-    dup = await find_duplicate_contacted_forwarder(db, fwd)
-    if dup is not None:
-        return {
-            "can_contact": False,
-            "reason": f"duplicate_of_{dup.id}:{dup.company_name}",
-            "duplicate_id": dup.id,
-        }
-    return {"can_contact": True, "reason": "ok", "duplicate_id": None}
+    return await check_forwarder_can_contact(db, fwd)
+
+
+@router.post("/{forwarder_id}/mark-already-contacted", response_model=ForwarderDetailOut)
+async def mark_already_contacted(
+    forwarder_id: int,
+    payload: MarkAlreadyContactedRequest | None = None,
+    db: AsyncSession = Depends(get_db),
+):
+    """Marks a forwarder as already contacted (e.g. existing workmate chat detected in Chrome) without sending/logging a bot message."""
+    res = await db.execute(
+        select(Forwarder)
+        .options(selectinload(Forwarder.quote), selectinload(Forwarder.messages))
+        .where(Forwarder.id == forwarder_id)
+    )
+    fwd = res.scalar_one_or_none()
+    if fwd is None:
+        raise HTTPException(status_code=404, detail="Forwarder not found")
+
+    if fwd.last_contacted_at is None:
+        fwd.last_contacted_at = datetime.now(timezone.utc)
+    if fwd.state in (
+        ForwarderState.DISCOVERED,
+        ForwarderState.CONTACT_EXTRACTED,
+        ForwarderState.ASSISTED_READY,
+        ForwarderState.OUTREACH_QUEUED,
+    ):
+        fwd.state = ForwarderState.INITIAL_SENT
+    fwd.next_followup_at = None
+
+    if payload:
+        if payload.fb_page_id and not fwd.fb_page_id:
+            fwd.fb_page_id = payload.fb_page_id.strip()
+        if payload.fb_thread_id and not fwd.fb_thread_id:
+            fwd.fb_thread_id = payload.fb_thread_id.strip()
+        reason = (payload.reason or "Existing chat detected in browser").strip()
+        tag = f"[ALREADY_CONTACTED: {reason}]"
+        if tag not in (fwd.notes or ""):
+            fwd.notes = f"{fwd.notes} | {tag}".strip(" |") if fwd.notes else tag
+
+    await db.commit()
+    await db.refresh(fwd)
+    return serialize_forwarder(fwd, include_messages=True)
 
 
 @router.post("/{forwarder_id}/assisted-draft", response_model=AssistedDraftResponse)
@@ -404,6 +456,6 @@ async def paste_forwarder_reply(
         reply_text=reply_text.strip() or "(See attached rate card)",
         subject=f"[{channel.upper()} Reply]",
         saved_attachments=saved_attachments,
-        auto_respond=(auto_respond and channel == "email"),
+        auto_respond=(auto_respond and channel == "email" and not settings.one_shot_outreach_only),
     )
     return outcome
