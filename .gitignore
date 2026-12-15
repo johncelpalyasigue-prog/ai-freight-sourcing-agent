@@ -15,6 +15,9 @@ venv/
 backend/.venv/
 frontend/node_modules/
 frontend/dist/
+frontend/tsconfig.tsbuildinfo
+build/
+dist/
 .pytest_cache/
 .curator_backups/
 hr-*/
