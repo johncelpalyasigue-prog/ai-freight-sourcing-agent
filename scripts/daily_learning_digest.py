@@ -25,9 +25,11 @@ from typing import Any
 
 import httpx
 
-ROOT = Path(__file__).resolve().parents[1]
+from runtime_paths import APP_ROOT, IS_FROZEN
+
+ROOT = APP_ROOT
 BACKEND_DIR = ROOT / "backend"
-if str(BACKEND_DIR) not in sys.path:
+if not IS_FROZEN and str(BACKEND_DIR) not in sys.path:
     sys.path.insert(0, str(BACKEND_DIR))
 
 from app.services.learning_engine import (  # noqa: E402

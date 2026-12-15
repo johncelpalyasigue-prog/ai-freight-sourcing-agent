@@ -14,8 +14,19 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Iterator
 
-ROOT = Path(__file__).resolve().parents[1]
-LOCK_FILE = ROOT / "data" / "fb_browser.lock"
+try:
+    from star_office_sync import report_job_end, report_job_start
+except Exception:
+    def report_job_start(job_name: str, **kwargs):
+        return None
+
+    def report_job_end(job_name: str, **kwargs):
+        return None
+
+from runtime_paths import APP_ROOT, DATA_DIR
+
+ROOT = APP_ROOT
+LOCK_FILE = DATA_DIR / "fb_browser.lock"
 STALE_SECONDS = 20 * 60
 
 
@@ -102,8 +113,14 @@ def fb_browser_lock(job_name: str, wait_seconds: int = 0) -> Iterator[bool]:
                 break
             time.sleep(2)
 
+    err_msg: str | None = None
+    if acquired:
+        report_job_start(job_name)
     try:
         yield acquired
+    except Exception as exc:
+        err_msg = str(exc) or exc.__class__.__name__
+        raise
     finally:
         if acquired:
             try:
@@ -112,3 +129,4 @@ def fb_browser_lock(job_name: str, wait_seconds: int = 0) -> Iterator[bool]:
                     LOCK_FILE.unlink(missing_ok=True)
             except Exception:
                 LOCK_FILE.unlink(missing_ok=True)
+            report_job_end(job_name, error=err_msg)

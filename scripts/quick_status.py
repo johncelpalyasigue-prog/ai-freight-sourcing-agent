@@ -10,10 +10,12 @@ import sqlite3
 from datetime import datetime
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[1]
-DB_PATH = ROOT / "data" / "freight_agent.db"
-FB_STATE = ROOT / "data" / "fb_freight_state.json"
-ALI_STATE = ROOT / "data" / "alibaba_freight_state.json"
+from runtime_paths import APP_ROOT, DATA_DIR
+
+ROOT = APP_ROOT
+DB_PATH = DATA_DIR / "freight_agent.db"
+FB_STATE = DATA_DIR / "fb_freight_state.json"
+ALI_STATE = DATA_DIR / "alibaba_freight_state.json"
 
 
 def _load_json(path: Path) -> dict:
