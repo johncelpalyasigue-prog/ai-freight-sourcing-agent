@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Bot, CheckCircle2, Mail, Package, Save, Search, Send, Shield, XCircle } from "lucide-react";
+import { Bot, CheckCircle2, Mail, MessageSquare, Package, QrCode, Save, Search, Send, Shield, XCircle } from "lucide-react";
 import { api, AppSettings, Campaign } from "../api/client";
 import { WaybillStrip } from "../components/WaybillStrip";
 
@@ -8,6 +8,11 @@ export const SettingsPage: React.FC = () => {
   const qc = useQueryClient();
   const { data: settings } = useQuery({ queryKey: ["settings"], queryFn: api.getSettings });
   const { data: campaign } = useQuery({ queryKey: ["campaign"], queryFn: api.getActiveCampaign });
+  const { data: waStatus, refetch: refetchWaStatus } = useQuery({
+    queryKey: ["wa-status"],
+    queryFn: api.getWhatsAppStatus,
+    refetchInterval: 15000,
+  });
 
   const [form, setForm] = useState<Partial<AppSettings>>({});
   const [campForm, setCampForm] = useState<Partial<Campaign>>({});
@@ -89,6 +94,30 @@ export const SettingsPage: React.FC = () => {
       });
     },
     onError: (e: Error) => setTestResult({ ok: false, text: `Sync Error: ${e.message}` }),
+  });
+
+  const waConnectQrMut = useMutation({
+    mutationFn: () => api.connectWhatsAppQR(),
+    onSuccess: () => {
+      setTestResult({
+        ok: true,
+        text: "Opened dedicated WhatsApp Web Chrome window — scan the QR code with your dedicated WhatsApp phone.",
+      });
+      setTimeout(() => refetchWaStatus(), 5000);
+    },
+    onError: (e: Error) => setTestResult({ ok: false, text: `WA QR Error: ${e.message}` }),
+  });
+
+  const waRunBatchMut = useMutation({
+    mutationFn: () => api.runWhatsAppBatch(Math.min(5, form.wa_daily_limit ?? 12), true, false),
+    onSuccess: (r) => {
+      setTestResult({
+        ok: true,
+        text: `Started WhatsApp Web 1-Shot Batch (up to ${r.max_sends} leads, background Chrome, Air+LCL only).`,
+      });
+      setTimeout(() => refetchWaStatus(), 5000);
+    },
+    onError: (e: Error) => setTestResult({ ok: false, text: `WA Batch Error: ${e.message}` }),
   });
 
   return (
@@ -557,6 +586,110 @@ export const SettingsPage: React.FC = () => {
                   onChange={(e) => setForm({ ...form, followup_delay_hours: Number(e.target.value) })}
                   className="manifest-input font-mono"
                 />
+              </div>
+            </div>
+          </section>
+
+          <section className="manifest-panel space-y-3.5 p-5">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-rule pb-3">
+              <div className="flex items-center gap-2">
+                <MessageSquare className="h-4 w-4 text-[#157347]" strokeWidth={1.75} />
+                <h2 className="text-sm font-semibold text-hull">WhatsApp Web 1-Shot Outreach (Dedicated Profile)</h2>
+              </div>
+              <span
+                className={`rounded-sm border px-2 py-0.5 font-mono text-[10px] font-semibold ${
+                  waStatus?.qr_connected_at
+                    ? "border-[#B7DFC9] bg-[#ECF7F1] text-[#157347]"
+                    : "border-[#F0D48A] bg-[#FEF8E8] text-[#9A5B13]"
+                }`}
+              >
+                {waStatus?.qr_connected_at ? "QR SESSION SAVED" : "SCAN QR TO CONNECT"}
+              </span>
+            </div>
+
+            <div className="space-y-2.5 rounded-md border border-rule bg-[#F7F9FA] p-3">
+              <label className="flex cursor-pointer items-start gap-2 text-xs text-hull">
+                <input
+                  type="checkbox"
+                  checked={form.wa_outreach_enabled ?? false}
+                  onChange={(e) => setForm({ ...form, wa_outreach_enabled: e.target.checked })}
+                  className="mt-0.5 h-3.5 w-3.5 rounded-sm border-rule accent-[#157347]"
+                />
+                <span>
+                  <strong>Enable Scheduled WhatsApp Web 1-Shot Outreach:</strong> Sends max 1 English Air+LCL inquiry per unique number during Active Hours (isolated Chrome profile, auto-skips invalid &amp; existing chats; Viber numbers stay saved in DB &amp; Excel).
+                </span>
+              </label>
+
+              <div className="grid grid-cols-3 gap-3 border-t border-rule/70 pt-2.5">
+                <div>
+                  <label htmlFor="wa-cap" className="manifest-label">
+                    WA Daily Cap
+                  </label>
+                  <input
+                    id="wa-cap"
+                    type="number"
+                    min={1}
+                    max={60}
+                    value={form.wa_daily_limit ?? 12}
+                    onChange={(e) => setForm({ ...form, wa_daily_limit: Math.max(1, Math.min(60, Number(e.target.value))) })}
+                    className="manifest-input font-mono"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="wa-min-delay" className="manifest-label">
+                    Min Delay (s)
+                  </label>
+                  <input
+                    id="wa-min-delay"
+                    type="number"
+                    min={15}
+                    max={600}
+                    value={form.wa_min_delay_sec ?? 90}
+                    onChange={(e) => setForm({ ...form, wa_min_delay_sec: Number(e.target.value) })}
+                    className="manifest-input font-mono"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="wa-max-delay" className="manifest-label">
+                    Max Delay (s)
+                  </label>
+                  <input
+                    id="wa-max-delay"
+                    type="number"
+                    min={30}
+                    max={900}
+                    value={form.wa_max_delay_sec ?? 180}
+                    onChange={(e) => setForm({ ...form, wa_max_delay_sec: Number(e.target.value) })}
+                    className="manifest-input font-mono"
+                  />
+                </div>
+              </div>
+
+              {waStatus && (
+                <div className="flex flex-wrap gap-3 border-t border-rule/70 pt-2 font-mono text-[11px] text-ink-muted">
+                  <span>Today: <strong className="text-hull">{waStatus.sent_today}/{waStatus.wa_daily_limit}</strong></span>
+                  <span>Queue: <strong className="text-hull">{waStatus.eligible_queue}</strong></span>
+                  <span>Sent Total: <strong className="text-[#157347]">{waStatus.sent_total}</strong></span>
+                  <span>Not on WA: <strong className="text-[#B42318]">{waStatus.not_on_whatsapp_total}</strong></span>
+                  {waStatus.last_error && <span className="text-[#B42318]">Alert: {waStatus.last_error}</span>}
+                </div>
+              )}
+
+              <div className="flex flex-wrap items-center gap-2 border-t border-rule/70 pt-2.5">
+                <button
+                  onClick={() => waConnectQrMut.mutate()}
+                  disabled={waConnectQrMut.isPending}
+                  className="manifest-btn-secondary !min-h-[30px] !py-1 text-[11px]"
+                >
+                  <QrCode className="h-3.5 w-3.5" strokeWidth={1.75} /> Connect WhatsApp QR
+                </button>
+                <button
+                  onClick={() => waRunBatchMut.mutate()}
+                  disabled={waRunBatchMut.isPending}
+                  className="manifest-btn-primary !min-h-[30px] !py-1 text-[11px]"
+                >
+                  <Send className="h-3.5 w-3.5" strokeWidth={1.75} /> Run WA Batch Now
+                </button>
               </div>
             </div>
           </section>

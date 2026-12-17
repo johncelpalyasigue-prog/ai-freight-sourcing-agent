@@ -88,6 +88,13 @@ export interface Forwarder {
   phone_numbers: string[];
   fb_page_id?: string | null;
   fb_thread_id?: string | null;
+  fb_outreach_status?: string | null;
+  fb_outreach_reason?: string | null;
+  fb_outreach_checked_at?: string | null;
+  wa_status?: string | null;
+  wa_sent_number?: string | null;
+  wa_last_checked_at?: string | null;
+  platform?: string;
   detected_language: string;
   state: string;
   email_thread_subject?: string | null;
@@ -146,12 +153,31 @@ export interface AppSettings {
   inbox_watcher_enabled?: boolean;
   active_hours_start?: number;
   active_hours_end?: number;
+  wa_outreach_enabled?: boolean;
+  wa_daily_limit?: number;
+  wa_min_delay_sec?: number;
+  wa_max_delay_sec?: number;
   channel_mode?: "both" | "fb_only" | "alibaba_only" | "paused";
   dry_run_mode: boolean;
   daily_email_limit: number;
   max_followups: number;
   followup_delay_hours: number;
   imap_poll_minutes: number;
+}
+
+export interface WhatsAppStatus {
+  wa_outreach_enabled: boolean;
+  wa_daily_limit: number;
+  sent_today: number;
+  remaining_today: number;
+  eligible_queue: number;
+  sent_total: number;
+  not_on_whatsapp_total: number;
+  already_chatted_total: number;
+  profile_exists: boolean;
+  qr_connected_at?: string | null;
+  last_error?: string | null;
+  log_tail: string[];
 }
 
 export interface DashboardStats {
@@ -331,6 +357,13 @@ export const api = {
   syncWorkmateBlocklist: (channel: "both" | "fb" | "alibaba" = "both", live = true) =>
     request<{ started: boolean; channel: string; live: boolean }>(
       `/api/discovery/sync-workmate-blocklist?channel=${encodeURIComponent(channel)}&live=${live}`,
+      { method: "POST" }
+    ),
+  getWhatsAppStatus: () => request<WhatsAppStatus>("/api/discovery/wa-status"),
+  connectWhatsAppQR: () => request<{ started: boolean; mode: string }>("/api/discovery/wa-connect-qr", { method: "POST" }),
+  runWhatsAppBatch: (max_sends = 5, live = true, visible = false) =>
+    request<{ started: boolean; max_sends: number; live: boolean }>(
+      `/api/discovery/wa-run-batch?max_sends=${max_sends}&live=${live}&visible=${visible}`,
       { method: "POST" }
     ),
   listForwarders: (params?: { state?: string; search?: string; sort_by?: string }) => {

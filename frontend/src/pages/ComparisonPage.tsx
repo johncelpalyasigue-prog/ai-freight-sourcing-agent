@@ -358,6 +358,38 @@ export const ComparisonPage: React.FC<ComparisonPageProps> = ({ onSelectForwarde
                         <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
                           <StateBadge state={f.state} />
                           {renderOutreachBadge(f.outreach_badge)}
+                          {f.wa_status === "sent" && (
+                            <span className="inline-flex items-center rounded-sm border border-[#B7DFC9] bg-[#ECF7F1] px-1.5 py-0.5 font-mono text-[10px] font-semibold text-[#157347]">
+                              WA SENT
+                            </span>
+                          )}
+                          {f.wa_status === "not_on_whatsapp" && (
+                            <span className="inline-flex items-center rounded-sm border border-[#F5B8B4] bg-[#FEF2F2] px-1.5 py-0.5 font-mono text-[10px] font-semibold text-[#B42318]">
+                              NOT ON WA
+                            </span>
+                          )}
+                          {f.wa_status === "already_chatted" && (
+                            <span className="inline-flex items-center rounded-sm border border-[#BFD7F5] bg-[#EFF6FF] px-1.5 py-0.5 font-mono text-[10px] font-semibold text-[#1D4ED8]">
+                              WA EXISTING
+                            </span>
+                          )}
+                          {f.fb_outreach_status &&
+                            ["NO_MESSAGE_BUTTON", "NON_FRIEND_RESTRICTED", "PAGE_UNAVAILABLE", "NO_FB_PAGE_URL"].includes(
+                              f.fb_outreach_status
+                            ) && (
+                              <span
+                                title={f.fb_outreach_reason || f.fb_outreach_status}
+                                className="inline-flex items-center rounded-sm border border-[#F5B8B4] bg-[#FEF2F2] px-1.5 py-0.5 font-mono text-[10px] font-semibold text-[#B42318]"
+                              >
+                                {f.fb_outreach_status === "NO_MESSAGE_BUTTON"
+                                  ? "FB NO MSG BTN"
+                                  : f.fb_outreach_status === "NON_FRIEND_RESTRICTED"
+                                    ? "FB RESTRICTED"
+                                    : f.fb_outreach_status === "PAGE_UNAVAILABLE"
+                                      ? "FB DEAD LINK"
+                                      : "NO FB PAGE URL"}
+                              </span>
+                            )}
                           {f.google_rating != null && (
                             <span className="inline-flex items-center gap-1 rounded-sm border border-[#F0D48A] bg-[#FEF8E8] px-1.5 py-0.5 font-mono text-[10px] font-semibold text-[#9A5B13]">
                               <Star className="h-2.5 w-2.5 fill-current" strokeWidth={1.75} />

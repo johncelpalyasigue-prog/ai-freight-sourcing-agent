@@ -61,7 +61,10 @@ FALLBACK_ALIBABA_QUERIES = [
     "China to Manila sea freight LCL DDP shipping agent",
     "Guangzhou to Manila door to door DDP air cargo",
     "Shenzhen to Philippines LCL consolidation sea freight DDP",
-    "Yiwu to Manila DDP freight forwarder air sea",
+    "Shenzhen to Manila air freight DDP per kg",
+    "Yiwu to Manila DDP freight forwarder LCL sea",
+    "China Philippines air express DDP shipping agent",
+    "Guangzhou to Philippines LCL door to door cargo",
 ]
 
 

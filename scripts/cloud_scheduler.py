@@ -33,6 +33,7 @@ except ImportError:
 
 from apscheduler.schedulers.background import BackgroundScheduler
 from apscheduler.triggers.cron import CronTrigger
+from apscheduler.triggers.interval import IntervalTrigger
 
 try:
     from star_office_sync import report_job_end as _office_job_end, report_job_start as _office_job_start
@@ -199,7 +200,7 @@ def make_jobs(scheduler: BackgroundScheduler) -> None:
             return
         res = _run_cmd(
             "freight-fb-autochat",
-            build_worker_cmd("fb_auto_chatter.py", "--cdp", "http://127.0.0.1:9222", "--api", API_BASE, "--max-dms", "3", "--live", "--jitter"),
+            build_worker_cmd("fb_auto_chatter.py", "--cdp", "http://127.0.0.1:9222", "--api", API_BASE, "--max-dms", "3", "--live"),
             scheduler,
         )
         sent_lines = []
@@ -210,7 +211,7 @@ def make_jobs(scheduler: BackgroundScheduler) -> None:
                 c_s = (m.group(2) or "").strip()
                 sent_lines.append(f"• {name_s}" + (f" ({c_s})" if c_s else ""))
         if sent_lines:
-            _send_tg("FB 1-Shot Outreach (Air+LCL) — na-message na sina (human handoff):\n" + "\n".join(sent_lines[:6]))
+            _send_tg("FB Outreach (Air+LCL) — na-message na sina:\n" + "\n".join(sent_lines[:6]))
 
     def fb_watcher():
         if _skip_if_channel_paused("facebook", "freight-messenger-watcher"):
@@ -250,19 +251,19 @@ def make_jobs(scheduler: BackgroundScheduler) -> None:
             return
         res = _run_cmd(
             "freight-alibaba-autochat",
-            build_worker_cmd("alibaba_chatter.py", "--cdp", "http://127.0.0.1:9223", "--api", API_BASE, "--max-dms", "2", "--live"),
+            build_worker_cmd("alibaba_chatter.py", "--cdp", "http://127.0.0.1:9223", "--api", API_BASE, "--max-dms", "3", "--live"),
             scheduler,
         )
         sent = re.findall(r"\[SENT LIVE ALIBABA\]\s*#\d+\s*([^:]+):", res.stdout or "")
         if sent:
-            _send_tg("Alibaba 1-Shot Outreach (Air+LCL) — na-message na sina (human handoff):\n" + "\n".join(f"• {n.strip()}" for n in sent[:6]))
+            _send_tg("Alibaba Outreach (Air+LCL) — na-message na sina:\n" + "\n".join(f"• {n.strip()}" for n in sent[:6]))
 
     def ali_watcher():
         if _skip_if_channel_paused("alibaba", "freight-alibaba-watcher"):
             return
         res = _run_cmd(
             "freight-alibaba-watcher",
-            build_worker_cmd("alibaba_watcher.py", "--cdp", "http://127.0.0.1:9223", "--api", API_BASE, "--max-replies", "20", "--live", "--jitter"),
+            build_worker_cmd("alibaba_watcher.py", "--cdp", "http://127.0.0.1:9223", "--api", API_BASE, "--max-replies", "20", "--live"),
             scheduler,
         )
         out = res.stdout or ""
@@ -270,6 +271,19 @@ def make_jobs(scheduler: BackgroundScheduler) -> None:
             idle_res = _subproc_run(build_worker_cmd("idle_worker.py", "--channel", "alibaba", "--api", API_BASE, "--live"), 300)
             if (idle_res.stdout or "").strip():
                 _send_tg(idle_res.stdout.strip())
+
+    def wa_autochat():
+        if _skip_if_channel_paused("all", "freight-whatsapp-autochat"):
+            return
+        res = _run_cmd(
+            "freight-whatsapp-autochat",
+            build_worker_cmd("wa_chatter.py", "--api", API_BASE, "--max-sends", "4", "--live"),
+            scheduler,
+            timeout_s=900,
+        )
+        sent = re.findall(r"\[VERIFIED SENT\]\s*#\d+\s*\(([^)]+)\)\s*via WhatsApp\s*([+\d]+)", res.stdout or "")
+        if sent:
+            _send_tg("WhatsApp 1-Shot Outreach (Air+LCL) — na-message na sina:\n" + "\n".join(f"• {n} ({p})" for n, p in sent[:6]))
 
     def daily_learning():
         _run_cmd(
@@ -288,25 +302,59 @@ def make_jobs(scheduler: BackgroundScheduler) -> None:
         )
 
     now_tz = datetime.now(TZ)
-    in_active_hours = 9 <= now_tz.hour <= 20
-    scheduler.add_job(fb_harvest, CronTrigger(hour="9,14", minute="0", timezone=TZ), id="freight-morning-harvest", max_instances=1)
-    scheduler.add_job(fb_autochat, CronTrigger(hour="11,15", minute="0", timezone=TZ), id="freight-fb-autochat", max_instances=1)
+    policy = get_automation_policy(API_BASE)
+    in_active_hours = is_within_active_hours(
+        policy.get("active_hours_start", 9), policy.get("active_hours_end", 20), now_tz.hour
+    )
+
+    # Immediate startup + clean minute-based intervals (no warmup delays)
     scheduler.add_job(
-        fb_watcher,
-        CronTrigger(hour="9-20", minute="*/5", timezone=TZ),
-        id="freight-messenger-watcher",
+        fb_harvest,
+        IntervalTrigger(minutes=20, timezone=TZ),
+        id="freight-morning-harvest",
         max_instances=1,
         **({"next_run_time": now_tz + timedelta(seconds=3)} if in_active_hours else {}),
     )
-    scheduler.add_job(fb_organic, CronTrigger(hour="10,13,16", minute="15", timezone=TZ), id="freight-fb-organic", max_instances=1)
-    scheduler.add_job(ali_harvest, CronTrigger(hour="9,14", minute="33", timezone=TZ), id="freight-alibaba-harvest", max_instances=1)
-    scheduler.add_job(ali_autochat, CronTrigger(hour="10,13,16", minute="33", timezone=TZ), id="freight-alibaba-autochat", max_instances=1)
+    scheduler.add_job(
+        ali_harvest,
+        IntervalTrigger(minutes=20, timezone=TZ),
+        id="freight-alibaba-harvest",
+        max_instances=1,
+        **({"next_run_time": now_tz + timedelta(seconds=5)} if in_active_hours else {}),
+    )
+    scheduler.add_job(
+        fb_watcher,
+        IntervalTrigger(minutes=3, timezone=TZ),
+        id="freight-messenger-watcher",
+        max_instances=1,
+        **({"next_run_time": now_tz + timedelta(seconds=12)} if in_active_hours else {}),
+    )
     scheduler.add_job(
         ali_watcher,
-        CronTrigger(hour="9-20", minute="*/5", timezone=TZ),
+        IntervalTrigger(minutes=3, timezone=TZ),
         id="freight-alibaba-watcher",
         max_instances=1,
-        **({"next_run_time": now_tz + timedelta(seconds=6)} if in_active_hours else {}),
+        **({"next_run_time": now_tz + timedelta(seconds=15)} if in_active_hours else {}),
+    )
+    scheduler.add_job(
+        fb_autochat,
+        IntervalTrigger(minutes=10, timezone=TZ),
+        id="freight-fb-autochat",
+        max_instances=1,
+        **({"next_run_time": now_tz + timedelta(seconds=35)} if in_active_hours else {}),
+    )
+    scheduler.add_job(
+        ali_autochat,
+        IntervalTrigger(minutes=10, timezone=TZ),
+        id="freight-alibaba-autochat",
+        max_instances=1,
+        **({"next_run_time": now_tz + timedelta(seconds=40)} if in_active_hours else {}),
+    )
+    scheduler.add_job(
+        wa_autochat,
+        IntervalTrigger(minutes=20, timezone=TZ),
+        id="freight-whatsapp-autochat",
+        max_instances=1,
     )
     scheduler.add_job(daily_learning, CronTrigger(hour="18", minute="0", timezone=TZ), id="freight-daily-learning", max_instances=1)
     if sys.platform == "win32":

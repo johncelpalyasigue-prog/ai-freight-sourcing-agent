@@ -187,18 +187,22 @@ def test_excel_includes_viber_column_and_contacts_ready_tab():
     )
     raw = generate_excel_bytes([fwd])
     wb = openpyxl.load_workbook(io.BytesIO(raw))
+    assert "Executive Overview" in wb.sheetnames
     assert "Active Forwarder Comparison" in wb.sheetnames
     assert "Contacts Ready (WA & Viber)" in wb.sheetnames
 
     ws1 = wb["Active Forwarder Comparison"]
+    assert [ws1.cell(3, i).value for i in range(1, len(EXPORT_COLUMNS) + 1)] == EXPORT_COLUMNS
     viber_col = EXPORT_COLUMNS.index("Viber") + 1
-    assert ws1.cell(2, viber_col).value == "+639189998888"
+    assert ws1.cell(4, viber_col).value == "+639189998888"
 
     ws2 = wb["Contacts Ready (WA & Viber)"]
-    assert [ws2.cell(1, i).value for i in range(1, len(CONTACTS_EXPORT_COLUMNS) + 1)] == CONTACTS_EXPORT_COLUMNS
-    assert ws2.cell(2, 1).value == "FastAir Manila Forwarder"
-    assert ws2.cell(2, 4).value == "+639171112222"
-    assert ws2.cell(2, 5).value == "+639189998888"
+    assert [ws2.cell(3, i).value for i in range(1, len(CONTACTS_EXPORT_COLUMNS) + 1)] == CONTACTS_EXPORT_COLUMNS
+    assert ws2.cell(4, 1).value == "FastAir Manila Forwarder"
+    wa_col = CONTACTS_EXPORT_COLUMNS.index("WhatsApp") + 1
+    vb_col = CONTACTS_EXPORT_COLUMNS.index("Viber") + 1
+    assert ws2.cell(4, wa_col).value == "+639171112222"
+    assert ws2.cell(4, vb_col).value == "+639189998888"
 
 
 def test_non_forwarder_desiccant_filter_delivery_check_active_hours_and_backup(tmp_path):

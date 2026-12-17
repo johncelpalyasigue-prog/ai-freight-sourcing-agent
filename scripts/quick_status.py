@@ -9,6 +9,9 @@ import json
 import sqlite3
 from datetime import datetime
 from pathlib import Path
+from zoneinfo import ZoneInfo
+
+PHT = ZoneInfo("Asia/Manila")
 
 from runtime_paths import APP_ROOT, DATA_DIR
 
@@ -32,7 +35,8 @@ def main() -> int:
         print("Wala pang database (freight_agent.db).")
         return 0
 
-    today = datetime.now().strftime("%Y-%m-%d")
+    now_pht = datetime.now(PHT)
+    today = now_pht.strftime("%Y-%m-%d")
     fb_st = _load_json(FB_STATE)
     ali_st = _load_json(ALI_STATE)
     # Daily counters live in the bot state files, but they are NOT incremented by every
@@ -125,7 +129,7 @@ def main() -> int:
     else:
         status_txt = "🟠 Tumatakbo (Alibaba ONLY)"
     lines = [
-        f"📊 FreightAgent PH Update ({datetime.now().strftime('%I:%M %p').lstrip('0')})",
+        f"📊 FreightAgent PH Update ({now_pht.strftime('%I:%M %p').lstrip('0')} PHT)",
         f"• Status: {status_txt}",
         f"• Active Forwarders: {total} (Facebook: {fb_total} | Alibaba: {ali_total})",
         f"• Na-message na: {contacted} | Nag-reply na: {replied} | Kumpleto na: {completed}",

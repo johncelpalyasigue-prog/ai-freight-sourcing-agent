@@ -5,7 +5,7 @@ import json
 import re
 from datetime import datetime, timezone
 from typing import Any
-from urllib.parse import urljoin, urlparse
+from urllib.parse import unquote, urljoin, urlparse
 import httpx
 import openpyxl
 from bs4 import BeautifulSoup
@@ -45,6 +45,8 @@ EXCLUDED_DOMAINS = {
 EMAIL_RE = re.compile(r"[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}")
 WECHAT_RE = re.compile(r"(?:wechat|微信|vx|wx)[:：\s]*([A-Za-z0-9_\-]{4,30})", re.IGNORECASE)
 WA_LINK_RE = re.compile(r"(?:wa\.me/|api\.whatsapp\.com/send\?phone=)(\+?\d{8,15})", re.IGNORECASE)
+VIBER_LINK_RE = re.compile(r"viber://(?:chat|add)\?[^\"'\s]*number=([+%A-Fa-f\d]{9,24})", re.IGNORECASE)
+VIBER_TEXT_RE = re.compile(r"viber[:：\s\-]*(\+?\d[\d\s\-().]{7,18})", re.IGNORECASE)
 TG_LINK_RE = re.compile(r"(?:t\.me/|telegram\.me/)([A-Za-z0-9_]{4,32})", re.IGNORECASE)
 PHONE_RE = re.compile(r"(?:\+?86[\s\-]?1\d{2}[\s\-]?\d{4}[\s\-]?\d{4}|\+?63[\s\-]?9\d{2}[\s\-]?\d{3}[\s\-]?\d{4}|09\d{2}[\s\-]?\d{3}[\s\-]?\d{4})")
 
@@ -87,6 +89,7 @@ def _parse_contacts_from_html(html: str, base_url: str) -> dict[str, Any]:
 
     emails: list[str] = []
     whatsapp: str | None = None
+    viber: str | None = None
     telegram: str | None = None
     wechat: str | None = None
     contact_links: list[str] = []
@@ -102,6 +105,10 @@ def _parse_contacts_from_html(html: str, base_url: str) -> dict[str, Any]:
             m = WA_LINK_RE.search(href)
             if m and not whatsapp:
                 whatsapp = m.group(1)
+        elif "viber://" in low:
+            vm = VIBER_LINK_RE.search(href)
+            if vm and not viber:
+                viber = unquote(vm.group(1)).strip()
         elif "t.me/" in low or "telegram.me/" in low:
             m = TG_LINK_RE.search(href)
             if m and not telegram and m.group(1).lower() not in ("share", "joinchat"):
@@ -124,11 +131,16 @@ def _parse_contacts_from_html(html: str, base_url: str) -> dict[str, Any]:
         wa_text = re.search(r"whatsapp[:：\s]*(\+?\d[\d\s\-]{7,16})", text, re.IGNORECASE)
         if wa_text:
             whatsapp = re.sub(r"[\s\-]", "", wa_text.group(1))
+    if not viber:
+        vb_text = VIBER_TEXT_RE.search(text)
+        if vb_text:
+            viber = re.sub(r"[\s\-().]", "", vb_text.group(1))
 
     return {
         "title": title,
         "emails": cleaned_emails,
         "whatsapp": whatsapp,
+        "viber": viber,
         "wechat": wechat,
         "telegram": telegram,
         "phones": phones,
@@ -173,6 +185,7 @@ async def crawl_website_contacts(url: str) -> dict[str, Any]:
         "title": "",
         "emails": [],
         "whatsapp": None,
+        "viber": None,
         "wechat": None,
         "telegram": None,
         "phones": [],
@@ -188,6 +201,7 @@ async def crawl_website_contacts(url: str) -> dict[str, Any]:
         combined["title"] = home["title"]
         combined["emails"].extend(home["emails"])
         combined["whatsapp"] = home["whatsapp"]
+        combined["viber"] = home.get("viber")
         combined["wechat"] = home["wechat"]
         combined["telegram"] = home["telegram"]
         combined["phones"].extend(home["phones"])
@@ -209,6 +223,7 @@ async def crawl_website_contacts(url: str) -> dict[str, Any]:
                 sub = _parse_contacts_from_html(sub_html, sub_url)
                 combined["emails"].extend(sub["emails"])
                 combined["whatsapp"] = combined["whatsapp"] or sub["whatsapp"]
+                combined["viber"] = combined["viber"] or sub.get("viber")
                 combined["wechat"] = combined["wechat"] or sub["wechat"]
                 combined["telegram"] = combined["telegram"] or sub["telegram"]
                 combined["phones"].extend(sub["phones"])
@@ -601,6 +616,7 @@ async def run_discovery_job(
             primary_email=primary_email,
             secondary_emails_json=json.dumps(secondary),
             whatsapp_number=whatsapp,
+            viber_number=info.get("viber"),
             wechat_id=info.get("wechat"),
             telegram_handle=info.get("telegram"),
             phone_numbers_json=json.dumps(phones[:5]),

@@ -19,7 +19,9 @@ from playwright.sync_api import sync_playwright
 from alibaba_human import connect_over_cdp_with_recovery, human_alibaba_search, human_browse_search_results
 from alibaba_lock import alibaba_browser_lock, current_alibaba_lock_owner
 from fb_human import detect_service_modes, human_idle, human_scroll
+from fb_contacts import parse_contacts_from_text_and_links
 from fb_safety import is_automation_paused, is_junk_company_name, send_telegram_alert
+from flight_recorder import record_flight_event, reset_channel_streak
 
 from runtime_paths import APP_ROOT, DATA_DIR
 
@@ -93,16 +95,86 @@ _OFF_LANE_ONLY_CUES = (
 
 
 _YEARS_RE = re.compile(r"\b(\d{1,2})\s*(?:yrs?|years?)\b", re.IGNORECASE)
+_RATING_RE = re.compile(r"\b([345]\.\d)\s*(?:/\s*5|stars?|★)?", re.IGNORECASE)
+_RESP_HOURS_RE = re.compile(r"(?:<=|≤|<)?\s*(\d{1,2})\s*h(?:ours?|rs?)?\s*(?:response)?", re.IGNORECASE)
+_SHOP_SUBDOMAIN_RE = re.compile(r"https?://([a-z0-9\-]+)\.en\.alibaba\.com", re.IGNORECASE)
+_CHINA_HUBS = ("guangzhou", "shenzhen", "yiwu", "foshan", "dongguan", "guangdong", "zhongshan", "shanghai", "xiamen")
+
+
+def extract_alibaba_shop_key(url: str | None) -> str:
+    """Extracts canonical storefront subdomain key (e.g. 'shop:tworthy') for duplicate prevention."""
+    m = _SHOP_SUBDOMAIN_RE.search(str(url or ""))
+    if m:
+        sub = m.group(1).strip().lower()
+        if sub and sub not in ("www", "message", "onetalk", "rfq", "trade", "offer"):
+            return f"shop:{sub}"
+    return ""
+
+
+def normalize_alibaba_store_url(url: str | None) -> str:
+    """Normalizes any *.en.alibaba.com storefront link to canonical /company_profile.html."""
+    raw = (url or "").strip().split("?")[0]
+    m = _SHOP_SUBDOMAIN_RE.search(raw)
+    if m:
+        sub = m.group(1).strip().lower()
+        if sub and sub not in ("www", "message", "onetalk", "rfq", "trade", "offer"):
+            return f"https://{sub}.en.alibaba.com/company_profile.html"
+    return raw
+
+
+def strip_fcl_modes(modes: str | None, fallback: str = "air,lcl") -> str:
+    """Enforces strictly Air + LCL mode tags (removes FCL completely)."""
+    parts = [p.strip().lower() for p in str(modes or "").split(",") if p.strip().lower() in ("air", "lcl")]
+    deduped = list(dict.fromkeys(parts))
+    return ",".join(deduped) if deduped else fallback
 
 
 def parse_alibaba_trust_signals(snippet: str) -> dict[str, Any]:
-    """Extracts Alibaba storefront credibility cues: Verified Supplier, Trade Assurance, and years active."""
+    """
+    Full Human Vetting parser for Alibaba storefront cards:
+    Verified Supplier, Trade Assurance, years active (>=2 yrs), rating (>=4.2),
+    response time (<=4h), and China hub city (Guangzhou/Shenzhen/Yiwu/Foshan/etc.).
+    """
     low = (snippet or "").lower()
     verified = ("verified supplier" in low) or ("verified pro" in low) or bool(re.search(r"\bverified\b", low))
     trade_assurance = "trade assurance" in low
     ym = _YEARS_RE.search(snippet or "")
     years = int(ym.group(1)) if ym else None
-    priority = (2 if verified else 0) + (1 if trade_assurance else 0) + (2 if (years is not None and years >= 2) else 0)
+
+    rating: float | None = None
+    rm = _RATING_RE.search(snippet or "")
+    if rm:
+        try:
+            rv = float(rm.group(1))
+            if 1.0 <= rv <= 5.0:
+                rating = rv
+        except Exception:
+            rating = None
+
+    resp_hours: int | None = None
+    hm = _RESP_HOURS_RE.search(snippet or "")
+    if hm:
+        try:
+            resp_hours = int(hm.group(1))
+        except Exception:
+            resp_hours = None
+
+    hub = next((h.title() for h in _CHINA_HUBS if h in low), None)
+
+    priority = (
+        (3 if verified else 0)
+        + (2 if trade_assurance else 0)
+        + (2 if (years is not None and years >= 2) else 0)
+        + (2 if (rating is not None and rating >= 4.2) else 0)
+        + (1 if (resp_hours is not None and resp_hours <= 4) else 0)
+        + (1 if hub else 0)
+    )
+    passes_human_vetting = (
+        (verified or trade_assurance or (years is not None and years >= 2))
+        and (rating is None or rating >= 4.2)
+        and (resp_hours is None or resp_hours <= 6)
+    )
+
     parts: list[str] = []
     if verified:
         parts.append("Verified")
@@ -110,6 +182,13 @@ def parse_alibaba_trust_signals(snippet: str) -> dict[str, Any]:
         parts.append("Trade Assurance")
     if years is not None:
         parts.append(f"{years} yrs")
+    if rating is not None:
+        parts.append(f"{rating:.1f}★")
+    if resp_hours is not None:
+        parts.append(f"<= {resp_hours}h")
+    if hub:
+        parts.append(hub)
+
     if verified or (years is not None and years >= 2):
         tag = f"[TRUST: {' | '.join(parts)}]" if parts else "[TRUST: Established]"
     else:
@@ -119,7 +198,11 @@ def parse_alibaba_trust_signals(snippet: str) -> dict[str, Any]:
         "verified": verified,
         "trade_assurance": trade_assurance,
         "years": years,
+        "rating": rating,
+        "resp_hours": resp_hours,
+        "hub": hub,
         "priority": priority,
+        "passes_human_vetting": passes_human_vetting,
         "tag": tag,
     }
 
@@ -161,16 +244,58 @@ def run_harvester(cdp_url: str, api_base: str, queries: list[str], max_leads: in
     client = httpx.Client(base_url=api_base, timeout=30.0, trust_env=False)
     known = set(state.get("known_keys") or [])
     try:
-        for f in client.get("/api/forwarders?limit=300").json():
+        for f in client.get("/api/forwarders?limit=1000").json():
             if f.get("company_name"):
                 known.add(f["company_name"].strip().lower())
             if f.get("website_url"):
-                known.add(f["website_url"].strip().lower().split("?")[0])
+                u_norm = normalize_alibaba_store_url(f["website_url"]).lower()
+                known.add(u_norm)
+                sk = extract_alibaba_shop_key(u_norm)
+                if sk:
+                    known.add(sk)
     except Exception:
         pass
 
     saved: list[dict[str, Any]] = []
     gate_hit = False
+    per_query_cap = max(2, (max_leads + max(1, len(queries)) - 1) // max(1, len(queries)))
+
+    def _extract_cards_from_page(pg) -> list[dict[str, str]]:
+        return (
+            pg.evaluate(
+                """() => {
+              const out = [];
+              const seenShops = new Set();
+              const selectors = ['a[href*=".en.alibaba.com"]', 'a[href*="/company_profile.html"]'];
+              for (const sel of selectors) {
+                for (const a of document.querySelectorAll(sel)) {
+                  const rawHref = (a.href || '').split('?')[0];
+                  const m = rawHref.match(/https?:\/\/([a-z0-9\-]+)\.en\.alibaba\.com/i);
+                  if (!m) continue;
+                  const shop = m[1].toLowerCase();
+                  if (!shop || ['www','message','onetalk','rfq','trade','offer'].includes(shop)) continue;
+                  if (seenShops.has(shop)) continue;
+                  const card = a.closest('div[class*="card"], div[class*="offer"], div[class*="supplier"], div[class*="item"]') || a.parentElement;
+                  const snippet = ((card ? card.innerText : a.innerText) || '').trim().slice(0, 500);
+                  let cname = (a.innerText || '').trim().split('\\n')[0];
+                  if ((!cname || cname.length < 5) && card) {
+                    const compLink = card.querySelector('a[href*=".en.alibaba.com"][title], a[href*="company_profile"]');
+                    if (compLink) cname = (compLink.getAttribute('title') || compLink.innerText || '').trim().split('\\n')[0];
+                  }
+                  if (!cname || cname.length < 5 || cname.length > 130) continue;
+                  seenShops.add(shop);
+                  out.push({
+                    company_name: cname,
+                    url: `https://${shop}.en.alibaba.com/company_profile.html`,
+                    snippet,
+                  });
+                }
+              }
+              return out.slice(0, 35);
+            }"""
+            )
+            or []
+        )
 
     with sync_playwright() as p:
         browser = connect_over_cdp_with_recovery(
@@ -182,7 +307,9 @@ def run_harvester(cdp_url: str, api_base: str, queries: list[str], max_leads: in
         for q in queries:
             if len(saved) >= max_leads or gate_hit:
                 break
-            log_live(f"Searching Alibaba suppliers (human search bar): '{q}' ...")
+            q_saved = 0
+            is_air_q = any(k in q.lower() for k in ("air", "express", "per kg"))
+            log_live(f"Searching Alibaba suppliers ({'AIR' if is_air_q else 'LCL'}): '{q}' ...")
             searched = human_alibaba_search(page, q)
             if not searched:
                 qs = str(httpx.QueryParams({"SearchText": q}))
@@ -191,82 +318,104 @@ def run_harvester(cdp_url: str, api_base: str, queries: list[str], max_leads: in
                 human_idle(page, 2.2, 4.0)
             if detect_alibaba_gate(page):
                 gate_hit = True
+                record_flight_event(channel="alibaba", job="alibaba_harvester", event="gate_hit", detail=f"Gate during search: {q}", page=page, api_base=api_base)
                 break
 
             human_browse_search_results(page, steps=3)
-            cards = page.evaluate("""() => {
-              const out = [];
-              const seen = new Set();
-              const selectors = ['a[href*=".en.alibaba.com"]', 'a[href*="/company_profile.html"]', 'a[href*="alibaba.com/product-detail"]'];
-              for (const sel of selectors) {
-                for (const a of document.querySelectorAll(sel)) {
-                  const href = (a.href || '').split('?')[0];
-                  if (!href || seen.has(href)) continue;
-                  const card = a.closest('div[class*="card"], div[class*="offer"], div[class*="item"]') || a.parentElement;
-                  const snippet = ((card ? card.innerText : a.innerText) || '').trim().slice(0, 350);
-                  // Extract supplier company name (Co., Ltd. / Logistics / Freight)
-                  let cname = '';
-                  if (card) {
-                    const compLink = card.querySelector('a[href*=".en.alibaba.com"], a[href*="company_profile"]');
-                    if (compLink) cname = (compLink.innerText || '').trim().split('\\n')[0];
-                  }
-                  if (!cname) cname = (a.innerText || '').trim().split('\\n')[0];
-                  if (!cname || cname.length < 5 || cname.length > 130) continue;
-                  seen.add(href);
-                  out.push({ company_name: cname, url: href, snippet });
-                }
-              }
-              return out.slice(0, 25);
-            }""") or []
+            cards = _extract_cards_from_page(page)
 
-            # Sort supplier cards so Verified + Trade Assurance + >=2 yrs storefronts are harvested FIRST
+            # Also check Alibaba Suppliers tab (higher yield for Verified Air/LCL logistics storefronts!)
+            if len(cards) < 6 or is_air_q:
+                try:
+                    qs_sup = str(httpx.QueryParams({"tab": "supplier", "SearchText": q}))
+                    page.goto(f"https://www.alibaba.com/trade/search?{qs_sup}", wait_until="domcontentloaded", timeout=45000)
+                    human_idle(page, 2.2, 3.8)
+                    if detect_alibaba_gate(page):
+                        gate_hit = True
+                        record_flight_event(channel="alibaba", job="alibaba_harvester", event="gate_hit", detail=f"Gate on Suppliers tab: {q}", page=page, api_base=api_base)
+                        break
+                    human_browse_search_results(page, steps=2)
+                    seen_u = {c["url"].lower() for c in cards}
+                    for sc in _extract_cards_from_page(page):
+                        if sc["url"].lower() not in seen_u:
+                            cards.append(sc)
+                            seen_u.add(sc["url"].lower())
+                except Exception:
+                    pass
+
+            # Sort supplier cards: Full Human Vetting (Verified + Trade Assurance + >=2yrs + >=4.2★ + <=4h + China hub) FIRST
             enriched_cards = []
             for c in cards:
                 snip = (c.get("snippet") or "").strip()
                 trust = parse_alibaba_trust_signals(snip)
-                enriched_cards.append((trust["priority"], c, trust))
-            enriched_cards.sort(key=lambda item: -item[0])
+                enriched_cards.append((1 if trust["passes_human_vetting"] else 0, trust["priority"], c, trust))
+            enriched_cards.sort(key=lambda item: (-item[0], -item[1]))
 
-            for _, c, trust in enriched_cards:
-                if len(saved) >= max_leads:
+            for _, _, c, trust in enriched_cards:
+                if len(saved) >= max_leads or q_saved >= per_query_cap:
                     break
                 cname = re.sub(r"\s+", " ", (c.get("company_name") or "").strip())
-                curl = (c.get("url") or "").strip().split("?")[0]
+                curl = normalize_alibaba_store_url(c.get("url"))
+                shop_key = extract_alibaba_shop_key(curl)
                 snip = (c.get("snippet") or "").strip()
                 if not is_valid_alibaba_forwarder(cname, snip):
                     continue
-                if cname.lower() in known or curl.lower() in known:
+                if not trust["passes_human_vetting"]:
                     continue
-                modes = detect_service_modes(f"{cname} {snip} {q}") or "air,lcl"
+                if cname.lower() in known or curl.lower() in known or (shop_key and shop_key in known):
+                    continue
+                raw_modes = detect_service_modes(f"{cname} {snip} {q}")
+                modes = strip_fcl_modes(raw_modes, fallback=("air" if is_air_q else "lcl"))
                 if dry_run:
                     log_live(f"  [DRY-RUN ALIBABA] {cname} | {trust['tag']} | modes={modes} | {curl}")
                     saved.append({"company_name": cname, "url": curl, "modes": modes, "trust": trust["tag"]})
                     known.add(cname.lower())
+                    if shop_key:
+                        known.add(shop_key)
+                    q_saved += 1
                     continue
                 try:
+                    extracted = parse_contacts_from_text_and_links(snip or "", [])
+                    create_payload: dict[str, Any] = {
+                        "company_name": cname[:200],
+                        "website_url": curl,
+                        "source": "alibaba",
+                        "service_modes": modes,
+                        "notes": f"Alibaba Search: '{q}' | {trust['tag']} | Modes: {modes} | {snip[:180]}",
+                        "queue_outreach": False,
+                    }
+                    if extracted.get("whatsapp_number"):
+                        create_payload["whatsapp_number"] = extracted["whatsapp_number"]
+                    if extracted.get("viber_number"):
+                        create_payload["viber_number"] = extracted["viber_number"]
+                    if extracted.get("wechat_id"):
+                        create_payload["wechat_id"] = extracted["wechat_id"]
+                    if extracted.get("primary_email"):
+                        create_payload["primary_email"] = extracted["primary_email"]
+                    if extracted.get("phone_numbers"):
+                        create_payload["phone_numbers"] = extracted["phone_numbers"]
                     resp = client.post(
                         "/api/forwarders",
-                        json={
-                            "company_name": cname[:200],
-                            "website_url": curl,
-                            "source": "alibaba",
-                            "service_modes": modes,
-                            "notes": f"Alibaba Search: '{q}' | {trust['tag']} | Modes: {modes} | {snip[:180]}",
-                            "queue_outreach": False,
-                        },
+                        json=create_payload,
                     )
                     if resp.status_code == 200:
                         fid = resp.json()["id"]
                         known.add(cname.lower())
                         known.add(curl.lower())
-                        state["known_keys"] = sorted(known)[-500:]
+                        if shop_key:
+                            known.add(shop_key)
+                        state["known_keys"] = sorted(known)[-800:]
                         save_state(state)
                         log_live(f"  [SAVED ALIBABA #{fid}] {cname} | {trust['tag']} | modes={modes}")
-                        saved.append({"id": fid, "company_name": cname, "url": curl, "trust": trust["tag"]})
+                        saved.append({"id": fid, "company_name": cname, "url": curl, "trust": trust["tag"], "modes": modes})
+                        q_saved += 1
                 except Exception as exc:
                     log_live(f"  Save error for {cname}: {exc}")
 
             human_idle(page, 2.0, 4.5)
+
+    if not gate_hit:
+        reset_channel_streak("alibaba")
 
     if gate_hit:
         pause_dt = (datetime.now(timezone.utc) + timedelta(hours=12)).isoformat()

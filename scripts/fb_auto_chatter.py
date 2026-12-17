@@ -6,6 +6,7 @@ logs the sent message to FreightAgent PH, and strictly enforces daily caps + che
 """
 import argparse
 import json
+import os
 import random
 import re
 import time
@@ -17,6 +18,7 @@ from playwright.sync_api import sync_playwright
 from fb_contacts import format_contact_summary, scrape_fb_page_contacts_deep
 from fb_lock import current_lock_owner, fb_browser_lock
 from fb_human import (
+    check_fb_page_activity,
     get_warmup_daily_cap,
     human_between_dm_break,
     human_click_locator,
@@ -36,6 +38,7 @@ from fb_safety import (
     validate_outbound_reply,
     verify_messenger_recipient,
 )
+from flight_recorder import record_flight_event, reset_channel_streak
 
 THREAD_ID_RE = re.compile(r"/messages/t/(\d+)")
 
@@ -53,25 +56,23 @@ LIVE_LOG_FILE = DATA_DIR / "fb_harvester_live.log"
 STAGE1_DM_VARIANTS = [
     (
         "Hi! We regularly ship unbranded lighting fixtures (general cargo, no batteries/magnets/liquids, corrugated boxes) "
-        "from China to Baesa, Quezon City, Metro Manila 1106, Philippines via DDP (supplier delivers to your China warehouse). "
-        "Could you share your standard Air Freight rate/kg + volumetric divisor, LCL sea rate/CBM, transit days, and China warehouse city or WhatsApp/Viber?"
+        "from China to Baesa, Quezon City, Metro Manila 1106, Philippines via 100% all-in DDP (supplier delivers to your China warehouse). "
+        "Could you share your standard Air Freight rate/kg + volumetric divisor & min kg, LCL sea rate/CBM, transit days, and WhatsApp/Viber?"
     ),
     (
-        "Hello! Looking for a China-to-Philippines DDP Air Freight and LCL sea forwarder to Baesa, Quezon City, Metro Manila 1106 "
+        "Hello! Looking for a China-to-Philippines all-in DDP Air Freight and LCL sea forwarder to Baesa, Quezon City, Metro Manila 1106 "
         "for unbranded lighting fixtures (non-hazmat, no batteries or liquids, corrugated cartons; supplier drops off at your China warehouse). "
-        "Could you send your standard Air/kg rate + divisor, LCL/CBM pro-rata rate, transit days, and WhatsApp/Viber?"
+        "Could you send your standard Air/kg rate + divisor, LCL/CBM pro-rata rate (no hidden destination fees), transit days, and WhatsApp/Viber?"
     ),
     (
-        "Good day! We source China-to-Manila DDP Air Freight and LCL sea cargo for unbranded lighting fixtures "
+        "Good day! We source China-to-Manila 100% all-in DDP Air Freight and LCL sea cargo for unbranded lighting fixtures "
         "(general cargo, no batteries/liquids, corrugated boxes) delivered to Baesa, Quezon City 1106 after China warehouse drop-off. "
         "May we get your Air rate/kg + volumetric divisor, LCL rate/CBM, transit time, and WhatsApp/Viber?"
     ),
 ]
 
-STAGE1_COMMENT_VARIANTS = [
-    "Hi po, interested in China to PH airfreight & LCL DDP for unbranded lighting fixtures (non-hazmat). May we get your rate/kg, CBM pro-rata rate, transit days, and fragile tape details? Please PM rate card po.",
-    "Hello po! Looking for China to PH DDP airfreight/LCL/FCL for unbranded lighting fixtures (no battery/liquid). Pwede po makahingi ng rate per kg/CBM, transit days, at fragile tape handling? Thanks po!",
-]
+# Public post comment fallback is permanently disabled (zero public comment spam to protect FB account health).
+STAGE1_COMMENT_VARIANTS: list[str] = []
 
 CHECKPOINT_SIGNALS = (
     "checkpoint", "temporarily blocked", "account locked", "confirm your identity",
@@ -86,6 +87,87 @@ def log_live(msg: str) -> None:
     DATA_DIR.mkdir(parents=True, exist_ok=True)
     with LIVE_LOG_FILE.open("a", encoding="utf-8") as f:
         f.write(line + "\n")
+
+
+def _inspect_fb_page_obstruction(page, detail: str) -> tuple[str, str]:
+    """
+    Deterministically classifies WHY a Facebook page could not be messaged
+    from live DOM evidence (zero guessing).
+    Returns (fb_outreach_status, fb_outreach_reason).
+    """
+    try:
+        body_low = (page.locator("body").inner_text(timeout=2500) or "").lower()
+    except Exception:
+        body_low = ""
+
+    if any(
+        phrase in body_low
+        for phrase in (
+            "this content isn't available",
+            "this page isn't available",
+            "the link you followed may be broken",
+            "content isn't available right now",
+        )
+    ):
+        return "PAGE_UNAVAILABLE", "Observed FB banner: content/page isn't available"
+
+    for phrase in (
+        "you can't message this account",
+        "isn't receiving messages",
+        "can't reply to this conversation",
+        "you can't send messages",
+        "not everyone can message this account",
+    ):
+        if phrase in body_low:
+            return "NON_FRIEND_RESTRICTED", f"Observed FB DOM restriction: '{phrase}'"
+
+    observed_ctas: list[str] = []
+    try:
+        ctas = page.evaluate(
+            """() => {
+                const main = document.querySelector('div[role="main"]') || document.body;
+                const btns = Array.from(main.querySelectorAll('div[role="button"], a[role="button"]')).slice(0, 25);
+                const labels = [];
+                for (const b of btns) {
+                    const t = (b.getAttribute('aria-label') || b.innerText || '').trim();
+                    if (t && t.length <= 30 && !labels.includes(t)) labels.push(t);
+                }
+                return labels;
+            }"""
+        )
+        for lbl in (ctas or []):
+            low = lbl.lower()
+            if any(k in low for k in ("whatsapp", "add friend", "follow", "call", "email", "contact", "like", "send email")):
+                observed_ctas.append(lbl)
+    except Exception:
+        pass
+
+    if detail in ("direct_thread_closed", "direct_thread_no_composer"):
+        return "NON_FRIEND_RESTRICTED", f"Direct Messenger thread composer disabled/closed ({detail})"
+
+    cta_str = ", ".join(observed_ctas[:4]) if observed_ctas else "no Message CTA in page header"
+    return "NO_MESSAGE_BUTTON", f"Opened FB page; no Message button found (observed: {cta_str}; detail={detail})"
+
+
+def _save_fb_proof_screenshot(page, fid: int) -> str | None:
+    try:
+        runs_dir = DATA_DIR / "fb_runs"
+        runs_dir.mkdir(parents=True, exist_ok=True)
+        out_path = runs_dir / f"fb_proof_{fid}.png"
+        page.screenshot(path=str(out_path), full_page=False)
+        return str(out_path)
+    except Exception:
+        return None
+
+
+def _patch_fb_proof(client: httpx.Client, fid: int, status: str, reason: str) -> None:
+    try:
+        client.patch(
+            f"/api/forwarders/{fid}",
+            json={"fb_outreach_status": status, "fb_outreach_reason": reason[:500]},
+        )
+    except Exception:
+        pass
 
 
 def load_state() -> dict[str, Any]:
@@ -562,7 +644,7 @@ def run_chatter(cdp_url: str, api_base: str, max_dms: int, live: bool, jitter: b
     policy = get_automation_policy(api_base)
     one_shot_only = bool(policy.get("one_shot_outreach_only", True))
     client = httpx.Client(base_url=api_base, timeout=45.0, trust_env=False)
-    all_fwds = client.get("/api/forwarders?sort_by=recent&limit=200").json()
+    all_fwds = client.get("/api/forwarders?sort_by=recent&limit=1000").json()
 
     # Pick uncontacted Facebook/local leads, prioritizing Airfreight-capable leads FIRST!
     contacted_ids = (
@@ -632,8 +714,9 @@ def run_chatter(cdp_url: str, api_base: str, max_dms: int, live: bool, jitter: b
         ctx = browser.contexts[0]
         page = ctx.pages[0] if ctx.pages else ctx.new_page()
 
-        # Bounded organic human warm-up browse before opening targets
-        if live:
+        # Respect FREIGHT_DISABLE_WARMUP=1 / disable_warmup (start immediately with zero idle feed browse)
+        skip_warmup = bool(state.get("disable_warmup") or os.environ.get("FREIGHT_DISABLE_WARMUP") == "1")
+        if live and not skip_warmup:
             log_live("Running bounded human Facebook warm-up browse (12-18s)...")
             human_warmup_browse(page)
 
@@ -641,20 +724,26 @@ def run_chatter(cdp_url: str, api_base: str, max_dms: int, live: bool, jitter: b
             if sent_count >= max_dms:
                 break
             if live and (sent_today + sent_count) >= daily_cap:
-                log_live(f"Reached warm-up daily DM cap ({daily_cap}) for today. Stopping cleanly.")
+                log_live(f"Reached daily FB DM cap ({daily_cap}) for today. Stopping cleanly.")
                 break
 
             fid = fwd["id"]
             cname = fwd["company_name"]
             url = (fwd.get("website_url") or "").strip()
 
-            # DB-backed cross-channel duplicate guard (even if state JSON was reset)
+            # DB-backed cross-channel duplicate guard (retire permanently so #84 never loops!)
             try:
                 cc = client.get(f"/api/forwarders/{fid}/can-contact")
                 if cc.status_code == 200 and not cc.json().get("can_contact", True):
                     reason = cc.json().get("reason", "duplicate")
-                    log_live(f"  [DUPLICATE GUARD] Skipping {cname} (#{fid}): {reason}")
-                    findings.append(f"Skipped {cname}: {reason}")
+                    log_live(f"  [DUPLICATE GUARD — RETIRED] Skipping {cname} (#{fid}): {reason}")
+                    findings.append(f"Retired duplicate {cname}: {reason}")
+                    _patch_fb_proof(client, fid, "DUPLICATE_SKIPPED", f"Cross-channel duplicate guard: {reason}")
+                    if live:
+                        unr = state.setdefault("skipped_unreachable_ids", [])
+                        if fid not in unr:
+                            unr.append(fid)
+                            save_state(state)
                     continue
             except Exception:
                 pass
@@ -679,7 +768,6 @@ def run_chatter(cdp_url: str, api_base: str, max_dms: int, live: bool, jitter: b
                 pass
             if not dm_text:
                 dm_text = STAGE1_DM_VARIANTS[idx % len(STAGE1_DM_VARIANTS)]
-            cmt_text = STAGE1_COMMENT_VARIANTS[idx % len(STAGE1_COMMENT_VARIANTS)]
 
             log_live(f"[{idx + 1}/{len(targets)}] Targeting {cname}: {url or '(blank URL — will search FB Pages)'}")
             try:
@@ -700,6 +788,7 @@ def run_chatter(cdp_url: str, api_base: str, max_dms: int, live: bool, jitter: b
                     elif not url:
                         log_live(f"  [SKIP] {cname}: could not find a matching Facebook Page — marking unreachable.")
                         findings.append(f"Skipped {cname}: no_fb_page_found")
+                        _patch_fb_proof(client, fid, "NO_FB_PAGE_URL", "No Facebook Page URL on record and FB Page search found no match")
                         if live:
                             unr = state.setdefault("skipped_unreachable_ids", [])
                             if fid not in unr:
@@ -718,23 +807,36 @@ def run_chatter(cdp_url: str, api_base: str, max_dms: int, live: bool, jitter: b
                 # Human-like dwell & read of Page Intro/Posts BEFORE deciding to message
                 human_read_page(page, min_s=4.0, max_s=8.0)
 
-                # Mandatory Freight Page Relevance Verification (prevents messaging watch stores / non-freight lookalikes!)
+                # Mandatory Freight Page Relevance Verification (prevents messaging duty-free / non-PH lookalikes!)
                 if "/groups/" not in url.lower():
                     is_freight, verify_reason, detected_modes = verify_freight_page(page, cname)
                     if not is_freight:
-                        log_live(f"  [REJECTED LOOKALIKE] {cname}: {verify_reason} — will NOT message!")
+                        log_live(f"  [REJECTED LOOKALIKE — DISQUALIFIED_HARD] {cname}: {verify_reason} — retiring permanently!")
                         try:
-                            client.patch(f"/api/forwarders/{fid}", json={"fb_verified_freight": False})
+                            client.patch(
+                                f"/api/forwarders/{fid}",
+                                json={
+                                    "fb_verified_freight": False,
+                                    "state": "DISQUALIFIED_HARD",
+                                    "fb_outreach_status": "NON_FREIGHT_REJECTED",
+                                    "fb_outreach_reason": f"Auto-disqualified lookalike/non-PH page: {verify_reason}",
+                                },
+                            )
                         except Exception:
                             pass
-                        findings.append(f"Rejected irrelevant page {cname}: {verify_reason}")
+                        if live:
+                            unr = state.setdefault("skipped_unreachable_ids", [])
+                            if fid not in unr:
+                                unr.append(fid)
+                                save_state(state)
+                        findings.append(f"Disqualified irrelevant page {cname}: {verify_reason}")
                         continue
                     log_live(f"  Verified China-PH freight page ({verify_reason}, modes={detected_modes or 'general'})")
                 else:
                     detected_modes = ""
 
-                # Deep-scrape visible Email / WhatsApp / Viber / Phone (+63/+86) / WeChat + About Contact Info tab!
-                # Runs BEFORE checking the Message button so WA/Viber-only Pages are STILL captured for the team!
+                # Deep-scrape visible Email / WhatsApp / Viber / Phone (+63/+86) / WeChat + About tab + Pinned/Recent Posts!
+                # Runs BEFORE dead-page / Message button check so WA/Viber/Posted Rates are ALWAYS captured!
                 scraped = scrape_fb_page_contacts_deep(page, url, check_about_tab=("/groups/" not in url.lower()))
                 resolved_page_id = extract_page_numeric_id(page, url) or fwd.get("fb_page_id")
                 patch_payload: dict[str, Any] = {}
@@ -768,6 +870,34 @@ def run_chatter(cdp_url: str, api_base: str, max_dms: int, live: bool, jitter: b
                     except Exception:
                         pass
 
+                # If pinned/recent posts show public Air/kg or LCL/CBM rates, parse immediately into DB!
+                posted_rates = (scraped.get("posted_rate_snippet") or "").strip()
+                if posted_rates:
+                    try:
+                        pr = client.post(
+                            f"/api/forwarders/{fid}/paste-reply",
+                            data={"channel": "facebook", "reply_text": posted_rates[:2500], "auto_respond": "false"},
+                            timeout=35.0,
+                        )
+                        if pr.status_code == 200:
+                            log_live(f"  [POSTED RATES PARSED] Extracted public Page rates for {cname} (state={pr.json().get('state')})")
+                    except Exception:
+                        pass
+
+                # Dead Page / Stale Activity Vetting (>90 days without a post -> skip wasting DM slot)
+                if "/groups/" not in url.lower():
+                    is_active, act_reason = check_fb_page_activity(page, max_age_days=90)
+                    if not is_active:
+                        log_live(f"  [SKIP STALE PAGE] {cname}: {act_reason} — skipping DM slot.")
+                        _patch_fb_proof(client, fid, "STALE_INACTIVE_PAGE", f"Skipped inactive FB page: {act_reason}")
+                        if live:
+                            unr = state.setdefault("skipped_unreachable_ids", [])
+                            if fid not in unr:
+                                unr.append(fid)
+                                save_state(state)
+                        findings.append(f"Skipped stale page {cname}: {act_reason}")
+                        continue
+
                 claimed_this_target = False
 
                 def _claim_now() -> None:
@@ -781,6 +911,7 @@ def run_chatter(cdp_url: str, api_base: str, max_dms: int, live: bool, jitter: b
                     if fid not in state["contacted_forwarder_ids"]:
                         state["contacted_forwarder_ids"].append(fid)
                         save_state(state)
+                    _patch_fb_proof(client, fid, "ALREADY_IN_MESSENGER", f"Existing Messenger thread detected ({reason_tag})")
                     try:
                         cur_u = page.url or ""
                         tm_i = THREAD_ID_RE.search(cur_u)
@@ -828,15 +959,7 @@ def run_chatter(cdp_url: str, api_base: str, max_dms: int, live: bool, jitter: b
                             _record_browser_already_contacted(detail)
                             continue
 
-                # 3. Post-comment fallback (disabled in one-shot workmate-safe mode so only 1 clean DM is ever sent)
-                if (
-                    not one_shot_only
-                    and not ok
-                    and not claimed_this_target
-                    and ("/posts/" in url.lower() or "/permalink/" in url.lower())
-                ):
-                    ok, detail = try_comment_on_post(page, cmt_text, live=live, claim_fn=_claim_now)
-                    used_text = cmt_text
+                # 3. Public post comments permanently disabled (zero spam — WA/Viber handoff handles no-DM pages!)
 
                 if ok:
                     sent_count += 1
@@ -851,8 +974,10 @@ def run_chatter(cdp_url: str, api_base: str, max_dms: int, live: bool, jitter: b
                             pass
 
                     if live:
+                        reset_channel_streak("facebook")
                         state["daily_dms"][today_key] = sent_today + sent_count
                         save_state(state)
+                        _patch_fb_proof(client, fid, "SENT_VERIFIED", f"Verified sent bubble in Messenger DOM ({detail}, thread={thread_id})")
                         client.post(
                             f"/api/forwarders/{fid}/mark-assisted-sent",
                             data={"channel": "facebook", "body": used_text},
@@ -867,10 +992,32 @@ def run_chatter(cdp_url: str, api_base: str, max_dms: int, live: bool, jitter: b
                         log_live(f"  [DRY-RUN READY] {cname} ({detail}, style={draft_style}, sim={draft_sim:.2f})")
                         findings.append(f"[DRY-RUN] {cname}: ready via {detail} (style={draft_style})")
                 else:
-                    log_live(f"  [SKIP] {cname}: could not find Message/Comment box ({detail})")
+                    obs_status, obs_reason = _inspect_fb_page_obstruction(page, detail)
+                    proof_shot = _save_fb_proof_screenshot(page, fid) if live else None
+                    if merged_contacts.get("whatsapp_number") and obs_status in ("NO_MESSAGE_BUTTON", "NON_FRIEND_RESTRICTED"):
+                        obs_reason = (
+                            f"Saved {contact_summary} — routed to WhatsApp Web queue | {obs_reason}"
+                        )
+                        log_live(f"  [WA_HANDOFF_READY] {cname}: {contact_summary} -> queued for WhatsApp Web outreach.")
+                    if proof_shot:
+                        obs_reason = f"{obs_reason} | proof={Path(proof_shot).name}"
+                    _patch_fb_proof(client, fid, obs_status, obs_reason)
+                    if live:
+                        record_flight_event(
+                            channel="facebook",
+                            job="fb_auto_chatter",
+                            event=obs_status.lower(),
+                            detail=obs_reason,
+                            page=page,
+                            forwarder_id=fid,
+                            company_name=cname,
+                            url=url,
+                            api_base=api_base,
+                        )
+                    log_live(f"  [SKIP] {cname}: {obs_status} — {obs_reason}")
                     if contact_summary:
                         log_live(f"  [CONTACTS SAVED NO-DM] {cname}: {contact_summary}")
-                    findings.append(f"Skipped {cname}: {detail}")
+                    findings.append(f"Skipped {cname}: {obs_status} ({detail})")
                     if live and detail in (
                         "no_profile_message_button",
                         "messenger_composer_not_found",
@@ -892,6 +1039,13 @@ def run_chatter(cdp_url: str, api_base: str, max_dms: int, live: bool, jitter: b
             log_live("Returned Chrome to Facebook Home Feed cleanly.")
 
     if checkpoint_hit:
+        record_flight_event(
+            channel="facebook",
+            job="fb_auto_chatter",
+            event="checkpoint",
+            detail="Facebook checkpoint/login wall detected — 24h pause engaged",
+            api_base=api_base,
+        )
         pause_dt = (datetime.now(timezone.utc) + timedelta(hours=24)).isoformat()
         state["account_pause_until"] = pause_dt
         save_state(state)

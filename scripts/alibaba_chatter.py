@@ -26,6 +26,7 @@ from alibaba_human import (
     human_alibaba_between_dm_break,
     human_read_supplier_profile,
     open_alibaba_supplier_composer,
+    scrape_alibaba_store_contacts,
     send_alibaba_composer_message,
 )
 from alibaba_lock import alibaba_browser_lock, current_alibaba_lock_owner
@@ -38,6 +39,7 @@ from fb_safety import (
     send_telegram_alert,
     validate_outbound_reply,
 )
+from flight_recorder import record_flight_event, reset_channel_streak
 
 ALIBABA_FOLLOWUP_VARIANTS = (
     "Hi! Just following up on our China-to-Philippines DDP inquiry for unbranded lighting fixtures to Baesa, Quezon City 1106. Are you able to share your standard air per kg and LCL sea per CBM rates?",
@@ -90,8 +92,12 @@ def run_chatter(cdp_url: str, api_base: str, max_dms: int, live: bool, daily_cap
     watch_inbox = bool(policy.get("inbox_watcher_enabled", False))
 
     client = httpx.Client(base_url=api_base, timeout=45.0, trust_env=False)
-    all_fwds = client.get("/api/forwarders?limit=300").json()
-    contacted_set = set(state["contacted_ids"]) | set(state.get("skipped_blind_form_ids") or [])
+    all_fwds = client.get("/api/forwarders?limit=1000").json()
+    contacted_set = (
+        set(state["contacted_ids"])
+        | set(state.get("skipped_blind_form_ids") or [])
+        | set(state.get("skipped_unreachable_ids") or [])
+    )
     targets = [
         f
         for f in all_fwds
@@ -168,8 +174,21 @@ def run_chatter(cdp_url: str, api_base: str, max_dms: int, live: bool, daily_cap
                 gate_hit = True
                 break
 
-            # Read Company Profile naturally (6-11.5s scroll + dwell) before clicking Chat now
+            # Read Company Profile naturally (6-11.5s scroll + dwell) & extract WA/Viber/Phone/Email from profile + /contactinfo.html
             human_read_supplier_profile(page, min_s=6.0, max_s=11.5)
+            try:
+                scraped_c = scrape_alibaba_store_contacts(page, url, check_contactinfo=True, detect_gate_fn=detect_alibaba_gate)
+                contact_patch: dict[str, Any] = {}
+                for ck in ("primary_email", "whatsapp_number", "viber_number", "wechat_id"):
+                    if scraped_c.get(ck) and not fwd.get(ck):
+                        contact_patch[ck] = scraped_c[ck]
+                if scraped_c.get("phone_numbers"):
+                    contact_patch["phone_numbers"] = scraped_c["phone_numbers"]
+                if contact_patch and live:
+                    client.patch(f"/api/forwarders/{fid}", json=contact_patch)
+                    log_live(f"  [CONTACTS CAPTURED #{fid}] {cname}: {contact_patch}")
+            except Exception:
+                pass
             if not live:
                 if find_visible_locator(page, ALIBABA_CONTACT_BUTTON_SELECTORS) is None:
                     log_live(f"  [SKIP] {cname}: no Chat/Contact button found.")
@@ -182,9 +201,35 @@ def run_chatter(cdp_url: str, api_base: str, max_dms: int, live: bool, daily_cap
                 ctx, page, detect_alibaba_gate
             )
             if open_status == "no_button":
-                log_live(f"  [SKIP] {cname}: no Chat/Contact button found.")
+                log_live(f"  [SKIP] {cname}: no Chat/Contact button found — marking skipped_unreachable_ids.")
+                record_flight_event(
+                    channel="alibaba",
+                    job="alibaba_chatter",
+                    event="no_button",
+                    detail=f"No Chat/Contact button on profile or storefront root",
+                    page=page,
+                    forwarder_id=fid,
+                    company_name=cname,
+                    url=url,
+                    api_base=api_base,
+                )
+                sk_u = state.setdefault("skipped_unreachable_ids", [])
+                if fid not in sk_u:
+                    sk_u.append(fid)
+                    save_state(state)
                 continue
             if open_status == "gate_hit":
+                record_flight_event(
+                    channel="alibaba",
+                    job="alibaba_chatter",
+                    event="gate_hit",
+                    detail="Verification/login gate opened on Chat click",
+                    page=target_page,
+                    forwarder_id=fid,
+                    company_name=cname,
+                    url=url,
+                    api_base=api_base,
+                )
                 if target_page is not page:
                     try:
                         target_page.close()
@@ -193,7 +238,22 @@ def run_chatter(cdp_url: str, api_base: str, max_dms: int, live: bool, daily_cap
                 gate_hit = True
                 break
             if open_status != "ready":
-                log_live(f"  [SKIP] {cname}: chat composer did not open.")
+                log_live(f"  [SKIP] {cname}: chat composer did not open — marking skipped_unreachable_ids.")
+                record_flight_event(
+                    channel="alibaba",
+                    job="alibaba_chatter",
+                    event="no_composer",
+                    detail="Alibaba chat composer did not open on profile or storefront root",
+                    page=target_page,
+                    forwarder_id=fid,
+                    company_name=cname,
+                    url=url,
+                    api_base=api_base,
+                )
+                sk_u = state.setdefault("skipped_unreachable_ids", [])
+                if fid not in sk_u:
+                    sk_u.append(fid)
+                    save_state(state)
                 if target_page is not page:
                     try:
                         target_page.close()
@@ -245,6 +305,7 @@ def run_chatter(cdp_url: str, api_base: str, max_dms: int, live: bool, daily_cap
                 continue
 
             sent_count += 1
+            reset_channel_streak("alibaba")
             state["daily_sent"][today] = sent_today + sent_count
             state["contacted_ids"].append(fid)
             save_state(state)
@@ -319,7 +380,7 @@ def run_alibaba_followup(cdp_url: str, api_base: str, live: bool, min_hours: flo
     nudged_ids = set(state.get("nudged_ids") or [])
     needs_human = set(state.get("needs_human") or [])
     client = httpx.Client(base_url=api_base, timeout=45.0, trust_env=False)
-    all_fwds = client.get("/api/forwarders?limit=300").json()
+    all_fwds = client.get("/api/forwarders?limit=1000").json()
     now_utc = datetime.now(timezone.utc)
     eligible = [
         f for f in all_fwds
@@ -409,7 +470,7 @@ def run_alibaba_enrich(cdp_url: str, api_base: str, live: bool) -> dict[str, Any
     state = load_state()
     enriched_ids = set(state.get("enriched_ids") or [])
     client = httpx.Client(base_url=api_base, timeout=45.0, trust_env=False)
-    all_fwds = client.get("/api/forwarders?limit=300").json()
+    all_fwds = client.get("/api/forwarders?limit=1000").json()
     cands = [
         f for f in all_fwds
         if f["id"] not in enriched_ids
@@ -438,12 +499,16 @@ def run_alibaba_enrich(cdp_url: str, api_base: str, live: bool) -> dict[str, Any
             gate_hit = True
         else:
             human_read_supplier_profile(page, min_s=5.0, max_s=9.0)
-            body_text = ""
-            try:
-                body_text = page.evaluate("() => (document.body.innerText || '').slice(0, 12000)") or ""
-            except Exception:
-                pass
-            found_contacts = extract_contacts_from_text(body_text)
+            found_contacts = scrape_alibaba_store_contacts(
+                page, url, check_contactinfo=True, detect_gate_fn=detect_alibaba_gate
+            )
+            if not found_contacts:
+                body_text = ""
+                try:
+                    body_text = page.evaluate("() => (document.body.innerText || '').slice(0, 12000)") or ""
+                except Exception:
+                    pass
+                found_contacts = extract_contacts_from_text(body_text)
             if found_contacts and live:
                 try:
                     client.patch(f"/api/forwarders/{fid}", json=found_contacts)
@@ -451,7 +516,7 @@ def run_alibaba_enrich(cdp_url: str, api_base: str, live: bool) -> dict[str, Any
                 except Exception:
                     pass
             else:
-                log_live(f"  [ENRICHED #{fid}] {cname}: profile reviewed (no public direct email/WA listed).")
+                log_live(f"  [ENRICHED #{fid}] {cname}: profile & contactinfo reviewed (no public direct email/WA/Viber listed).")
             enr = state.setdefault("enriched_ids", [])
             if fid not in enr:
                 enr.append(fid)

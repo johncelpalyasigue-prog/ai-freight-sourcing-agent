@@ -57,6 +57,7 @@ def _dispatch_worker(worker_name: str, worker_args: list[str]) -> int:
     import alibaba_chatter
     import alibaba_harvester
     import alibaba_watcher
+    import backfill_contacts_and_urls
     import cloud_scheduler
     import daily_learning_digest
     import fb_auto_chatter
@@ -67,6 +68,7 @@ def _dispatch_worker(worker_name: str, worker_args: list[str]) -> int:
     import idle_worker
     import quick_status
     import sync_existing_chats_blocklist
+    import wa_chatter
 
     registry: dict[str, Callable[[], object]] = {
         "fb_group_harvester": fb_group_harvester.main,
@@ -76,6 +78,8 @@ def _dispatch_worker(worker_name: str, worker_args: list[str]) -> int:
         "alibaba_harvester": alibaba_harvester.main,
         "alibaba_chatter": alibaba_chatter.main,
         "alibaba_watcher": alibaba_watcher.main,
+        "wa_chatter": wa_chatter.main,
+        "backfill_contacts_and_urls": backfill_contacts_and_urls.main,
         "idle_worker": idle_worker.main,
         "health_watchdog": health_watchdog.main,
         "quick_status": quick_status.main,

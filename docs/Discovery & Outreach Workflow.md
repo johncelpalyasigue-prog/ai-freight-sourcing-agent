@@ -51,27 +51,27 @@ Every outgoing Facebook Messenger message goes through the **6-Layer Anti-Repeti
    - **Product:** Lighting fixtures — unbranded (no brand), **NO batteries**, no chemicals, no liquid substances (无品牌灯具，非危险品，不含电池、化学品或液体).
    - **Packaging:** **Corrugated box packaging** (corrugated cartons).
    - **Dimensions/Weight:** No fixed dimensions or weight yet because lighting fixture sizes vary per order.
-2. **Route & Delivery Address (Strict NO `"HC"` Rule):**
-   - China supplier delivers to Forwarder's China warehouse → DDP Airfreight / LCL Sea / FCL (20ft/40ft/40HQ) to Forwarder's PH warehouse → **Free door-to-door delivery to our warehouse in Baesa, Quezon City, Philippines**.
-   - **Confidentiality:** NEVER mention the word `"HC"` in any message (auto-rejected by `message_diversity.py`, while container size `"40HC"` remains allowed).
+2. **Route & Delivery Address (Air + LCL Only · Strict NO `"HC"` Rule):**
+   - China supplier delivers to Forwarder's China warehouse → **100% ALL-IN DDP Airfreight (per kg, min kg, volumetric divisor `÷5000`/`÷6000`) & LCL Sea Freight (per CBM, min CBM, pro-rata)** to Forwarder's PH warehouse → **Free door-to-door delivery to our warehouse in Baesa, Quezon City, Philippines** (NO FCL).
+   - **Confidentiality:** NEVER mention the word `"HC"` in any message (auto-rejected by `message_diversity.py`).
 3. **Ultra-Short Human Texting Style:**
    - **15–40 words per message** (hard `<= 52 words` gate, NO bullet lists), **answer the forwarder's exact question first**, then ask **only 1 focused next question** per bubble (Rates → Schedule/Transit → Fragile Tape & COD → Step 4 China/PH Warehouses).
    - **Language Match:** Casual Taglish/PH-English for PH forwarders; clean English for international/Chinese `Co., Ltd.` forwarders; Simplified Chinese when they write in Chinese.
    - **Cargo Inspection Service & Fee (Required):** Always ask whether they offer cargo inspection at their China warehouse and if it is **free** (include) or **paid** (keep forwarder and request the fee quote so boss can decide). If they ask *what kind of cargo inspection*, reply simply: **open the box to check if the item is damaged and take photos (or a short video if they can offer video — photo or video)**.
    - **LCL Sea DDP Price Target (`<= PHP 7,000/CBM` / `~USD 120/CBM` / `~RMB 860/CBM`):** Current baseline is `PHP 7,000/CBM`; seek `PHP 7,000/CBM` or below. NEVER say *"sounds fair"* or accept an over-target rate — push back politely and negotiate lower.
-4. **Rates, Schedule & Terms Collected:** Airfreight rate/kg + volumetric divisor, LCL rate/CBM (vs `<= PHP 7,000/CBM` target, pro-rata or min CBM), FCL 20ft/40ft/40HQ, containers/week & transit days, **cargo inspection service & fee (open-box damage photo/video)**, fragile tape/sticker labeling, DDP to **Baesa, Quezon City**, and **COD (delivery of goods first before payment / 货到付款)**.
-5. **Hard Safety Gates (`scripts/fb_safety.py`) & Human Mouse Physics (`scripts/fb_human.py`):**
-   - **UI-First Curved Bézier Mouse Navigation:** Moves cursor organically to Messenger icon → exact *"See all in Messenger"* → **`Unread`** tab first → sidebar thread row → returns to Home Feed (never teleports when UI is visible and never parks inside Messenger).
-   - **Strict Allowlist & Pre-Send Verify:** ONLY opens threads with saved `fb_thread_id`/`fb_page_id`, closes floating mini-chats, verifies `/messages/t/` URL + active chat header matches target company, blocks Home Feed DOM (`Create story`), enforces strict language lock (no random Chinese, no Tagalog on `Co., Ltd.`), and flags angry/bot/call/legal replies as **`[NEEDS_HUMAN]`** with an instant Telegram alert.
-   - **Zero-Token Organic Browsing (`scripts/fb_organic_activity.py`):** Read-only Home Feed scroll (`3–5` posts) + `1–2` muted Reels (`12–22s`) `3x/day` (`--no-agent`, 0 Qwen tokens).
-6. **Autopilot Schedule (`freight-automation`):**
-   - **Harvester (FB Groups + Direct Business Pages Airfreight Search + Airline/Wrong-Country Filter):** `9:00 AM` & `2:00 PM` daily.
-   - **Organic Feed & Reels (`--no-agent`, 0 tokens):** `10:15 AM`, `1:15 PM`, `4:15 PM` + `--jitter`.
-   - **Auto-Chatter (Human warm-up, freight page verifier, `human_type`, warm-up cap `5→8→12/day`):** `11:00 AM` & `3:00 PM` daily.
-   - **Messenger Watcher (`--no-agent`, 0 tokens when idle! `Unread` tab first, dual-ID sync, Image/PDF Vision reader, `35/day` cap, polite closing on `COMPLETE_*`, 48h 1x nudge, `[NEEDS_HUMAN]` Telegram alert):** Every `5 mins` (`9 AM–8 PM`).
-   - **Zero-Token Watchdog (`:8000` & `:9222`, respects Global Pause Kill-Switch):** Every `15 mins` → Telegram alerts on `@hc_freight_ph_bot`.
-7. **Dual-Browser Alibaba Sourcing Agent (`:9223`):**
-   - Isolated Chrome (`launch_alibaba_browser.bat` + `alibaba_lock.py`): `alibaba_harvester.py`, `alibaba_chatter.py`, `alibaba_watcher.py` using `channel=alibaba` (strict pure International English, auto-pauses 12h + Telegram alert on login/CAPTCHA).
+4. **Rates, Schedule & Terms Collected:** Airfreight DDP rate/kg (min kg + volumetric divisor `÷5000`/`÷6000`, general vs sensitive lighting), LCL Sea DDP rate/CBM (vs `<= PHP 7,000/CBM` target, pro-rata or min CBM, zero hidden port/customs/trucking fees), weekly sailings & transit days, **cargo inspection service & fee (open-box damage photo/video)**, fragile tape/sticker labeling, 100% all-in DDP to **Baesa, Quezon City**, and **COD / Trade Assurance**.
+5. **Hard Safety Gates (`scripts/fb_safety.py`), Pre-Send AI Critic (`chat_reviewer.py`) & 24/7 Flight Recorder (`scripts/flight_recorder.py`):**
+   - **Pre-Send AI Critic + Real-Time Telegram Mirror (FB + Alibaba Parity):** 2nd-pass critic validates factual accuracy, natural human PH/CN tone, and zero hallucination before sending on BOTH Facebook Messenger and Alibaba, mirroring `"Supplier -> Bot"` snippets to Telegram (and auto-holding red flags).
+   - **4-Source FB Air+LCL Discovery & Zero-Loop Hygiene (`fb_group_harvester.py`, `fb_auto_chatter.py`, `fb_messenger_watcher.py`):** Discovers China→PH Air+LCL leads across freight-only **FB Groups**, **Business Pages**, **FB Search Posts** (live rate cards), and **FB Ad Library** (active PH ads); blocks duty-free/travel/non-PH pages (`DISQUALIFIED_HARD`), skips dead pages (`>90 days`), captures deep contacts + `Send WhatsApp` CTAs + posted rates for automatic **WhatsApp Web** handoff (zero public comment spam), retires `#84`-style duplicates and dead `"Facebook user"` threads cleanly, and enforces a safe **20 new FB DMs/day** cap.
+   - **24/7 Flight Recorder & `/freight-doctor`:** Captures PNG failure screenshots + JSONL traces (`data/debug_shots/flight_recorder.jsonl`) across FB (`:9222`), Alibaba (`:9223`), and WhatsApp Web, alerts Telegram on `>= 3` consecutive failures or login/CAPTCHA gates, and logs daily summaries to [[Flight Recorder Log]].
+6. **Autopilot Schedule (`scripts/cloud_scheduler.py` — Immediate Startup + Minute-Based Intervals, No Warmup):**
+   - **FB & Alibaba Harvesters (Air + LCL 50/50 split, Suppliers + Products tabs, Full Human Vetting):** Immediate on startup (`+3s`/`+5s`), then every **`20 mins`**.
+   - **FB & Alibaba Inbox Watchers (Auto-Reply + Image/PDF/Quote-Card OCR + Pre-Send Critic + Telegram Mirror):** Every **`3 mins`**.
+   - **FB & Alibaba Auto-Chatters (Deep `company_profile` + `/contactinfo.html` WA/Viber/Phone extraction + `skipped_unreachable_ids` loop guard):** Every **`10 mins`** (`max 3/run`).
+   - **WhatsApp Web One-Shot Outreach (`scripts/wa_chatter.py`, dedicated `data/wa_chrome_profile`):** Every **`20 mins`** when enabled in Settings (Viber numbers always saved in DB & Excel).
+   - **Daily 6 PM Learning Digest + Obsidian Sync + Watchdog:** Every `15 mins` watchdog + `6:00 PM` daily digest.
+7. **Dual-Browser Alibaba Sourcing Agent (`:9223`) & Inbound RFQ:**
+   - Isolated Chrome (`launch_alibaba_browser.bat` + `alibaba_lock.py`): `alibaba_harvester.py` (canonical `<shop>.en.alibaba.com` dedupe, Full Human Vetting), `alibaba_chatter.py` (deep `/contactinfo.html` contact scraping), and `alibaba_watcher.py` (image-only rate card OCR + Inbound RFQ spam filtering from [[Alibaba RFQ Template]]).
 
 ---
 

@@ -107,18 +107,18 @@ async def review_outbound_draft(
         f"Forwarder's latest message: \"{(forwarder_latest_inbound or '(initial opener)')[:280]}\"\n"
         f"Proposed reply to review: \"{draft}\"\n"
         f"FACTS:\n{product_facts[:650]}\n\n"
-        "CHECK THESE 7 RULES:\n"
+        "CHECK THESE 8 RULES:\n"
         f"1. Language: {lang_rule}\n"
-        "2. Identity: We are a Philippine buyer in Quezon City (NEVER say we are Chinese or in China).\n"
+        "2. Identity & Answer-First: We are a Philippine buyer in Quezon City (NEVER say we are Chinese or in China). If the forwarder asked a direct question, answer it naturally first.\n"
         "3. Never Argue: If they decline COD or state payment terms, politely say 'Noted on your payment terms, thank you!' — NEVER argue or say 'we insist / refuse prepayment'.\n"
         "4. No Repetition: Do NOT repeat 'no batteries' or 'corrugated boxes' if our previous message already said it and they didn't ask again.\n"
-        "5. No Hallucinations & Inspection FAQ: Never invent payment days/prices, never mention 'HC'. Asking about cargo inspection service & fee IS ALLOWED; if they ask what kind of inspection, say simply open the box to check if the item is damaged and send photos (or a short video if they can).\n"
-        "6. LCL Price Target (<= PHP 7,000/CBM, ~USD 120/CBM, ~RMB 860/CBM): NEVER praise or accept a quote above PHP 7,000/CBM (NEVER say 'sounds fair' or 'good price'). If they quoted above PHP 7,000/CBM (~USD 120/CBM), politely counter that we currently pay PHP 7,000/CBM (~USD 120/CBM) and are looking for PHP 7,000/CBM or below for recurring orders.\n"
-        "7. Concise: Strictly 12-58 words, 1-2 short natural sentences, NO bullets.\n"
+        "5. No Hallucinations / No Booking Commitments: NEVER invent carton weights/dimensions/prices, NEVER promise to book or confirm cargo is ready, NEVER mention 'HC'. Asking about cargo inspection service & fee IS ALLOWED; if asked what kind, say open the box to check for damage and take photos/short video.\n"
+        "6. LCL Price Target (<= PHP 7,000/CBM, ~USD 120/CBM, ~RMB 860/CBM): NEVER praise or accept a quote above PHP 7,000/CBM (NEVER say 'sounds fair' or 'good price'). Politely counter with our PHP 7,000/CBM benchmark for recurring orders.\n"
+        "7. Pro-Buyer DDP & Natural Tone: Strictly 12-58 words, 1-2 short natural human B2B sentences, NO bullet lists, NO FCL asks. When quoting Air/LCL, confirm 100% all-in DDP (customs, tax, Manila port, trucking to Quezon City) and Air volumetric divisor/min kg.\n"
         + (
             "8. Alibaba B2B Clarity: NEVER abbreviate 'QC' alone — always write 'Quezon City, Metro Manila 1106, Philippines'. If they mention a wrong product card/listing or are an AI assistant, politely clarify to ignore the listing and ask for standard China-to-Manila DDP Air/LCL rates or a human logistics rep.\n"
             if channel == "alibaba"
-            else ""
+            else "8. Natural Human Texting: Keep warm, concise, and free of corporate robot clichés.\n"
         )
         + (f"Rule-engine already flagged: {l1_issues}. You MUST fix them.\n" if l1_issues else "")
         + 'Return ONLY JSON: {"pass": true/false, "issues": ["..."], "fixed_reply": "rewritten reply if pass=false else empty string"}'

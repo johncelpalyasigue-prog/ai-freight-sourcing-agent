@@ -55,15 +55,15 @@ def load_product_facts_from_skill(extra_rules: list[str] | None = None) -> str:
 
 
 STAGE1_LABELS = {
-    "lcl_rate_per_cbm": ("LCL sea rate per CBM (target PHP 7,000/CBM or below, ~USD 120/CBM)", "海运散货(LCL)每立方米(CBM)价格（目标7,000比索/约120美金或以下）"),
+    "lcl_rate_per_cbm": ("LCL sea rate per CBM (100% all-in DDP to Baesa, Quezon City — target PHP 7,000/CBM or below, ~USD 120/CBM, zero hidden port/customs/trucking fees)", "海运散货(LCL)全包双清到门每立方米(CBM)价格（目标7,000比索/约120美金或以下，无隐藏目的港或派送费）"),
     "lcl_pro_rata_status": ("Pro-rata CBM pricing / minimum CBM rule", "是否按实际体积比例(Pro-rata)计费或最低起运CBM"),
-    "air_rate_per_kg": ("Airfreight rate (actual weight vs. volumetric weight)", "空运价格（实重/泡重计费标准及除数）"),
+    "air_rate_per_kg": ("Airfreight DDP rate per kg for general unbranded lighting (minimum kg, actual vs. volumetric divisor 5000 or 6000)", "空运双清包税每公斤价格（普货无牌灯具、最低起运公斤数、泡重除数5000还是6000）"),
     "free_inspection_status": ("Cargo inspection service at China warehouse (whether free or with an inspection fee quote)", "中国仓库是否提供验货服务（免费还是收费，收费请报价）"),
     "containers_per_week": ("Number of containers shipped per week", "每周发往菲律宾的装柜数量/船期频率"),
     "transit_days": ("Estimated transit days (LCL sea & airfreight)", "海运LCL和空运预计时效（天数）"),
     "fragile_tape_status": ("Fragile tape / fragile sticker labeling", "是否可免费粘贴易碎标签/易碎胶带"),
-    "ddp_to_hc_status": ("DDP door-to-door delivery to our Philippines warehouse", "是否支持双清包税(DDP)派送到我们菲律宾仓库"),
-    "cod_delivery_first_status": ("Payment upon delivery (delivery goods first before payment / COD)", "是否支持货到付款（先送货到仓再付款）"),
+    "ddp_to_hc_status": ("100% all-in DDP door-to-door delivery to Baesa, Quezon City, Metro Manila (customs, tax, Manila port THC, and local trucking included)", "是否支持100%全包双清包税(DDP)派送到马尼拉奎松市仓库（含清关、税金、目的港杂费及尾程派送）"),
+    "cod_delivery_first_status": ("Payment upon delivery (delivery goods first before payment / COD or Trade Assurance)", "是否支持货到付款（先送货到仓再付款）或阿里信用保障"),
 }
 
 STAGE2_LABELS = {
@@ -718,7 +718,13 @@ async def generate_unique_reply_with_meta(
                     "- When confirming DDP or payment terms on Alibaba: keep written quotes on Alibaba chat, confirm 100% all-in DDP (customs, Manila port THC/arrastre, and delivery to Baesa, Quezon City 1106 with zero hidden destination fees), and ask if they support Alibaba Trade Assurance.\n"
                     "- If the supplier or their Alibaba AI Assistant mentions an unrelated product card/listing, asks for a product link/quantity/postal code, or says 'add WhatsApp/WeChat': clarify to ignore the attached listing (our China supplier delivers general-cargo unbranded lighting fixtures to your China warehouse; recurring orders, postal code 1106) and ask for their standard Air/kg + LCL/CBM DDP rate sheet (or a human logistics specialist).\n"
                     if channel == "alibaba"
-                    else ""
+                    else (
+                        "- FACEBOOK MESSENGER PRO-BUYER RULES: Air Freight + LCL Sea Freight ONLY (never ask for FCL/20ft/40ft). "
+                        "Confirm 100% all-in DDP to Baesa, Quezon City, Metro Manila 1106 (zero hidden Manila port THC, arrastre, customs, or trucking fees), "
+                        "Air rate/kg + volumetric divisor (÷5000 or ÷6000) + min kg, LCL rate/CBM (pro-rata?), transit days, Cargo Inspection (free/paid), Fragile Tape, and WhatsApp/Viber.\n"
+                        "- SMART PH/CN TONE: If the forwarder wrote Tagalog/Taglish (e.g. 'po', 'salamat', 'pwede', 'magkano'), mirror warm light PH-Taglish naturally. "
+                        "If they wrote pure English or are a Chinese Co., Ltd. page, reply in friendly, crisp International English with ZERO Tagalog words and ZERO Chinese characters.\n"
+                    )
                 )
                 prompt = (
                     f"Write ONE ultra-short, natural {chat_platform} chat reply (variation #{recipe['nonce']}-{attempt}) "

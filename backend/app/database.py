@@ -49,6 +49,12 @@ async def init_db() -> None:
                 ("fb_verified_freight", "ALTER TABLE forwarders ADD COLUMN fb_verified_freight BOOLEAN"),
                 ("nudge_count", "ALTER TABLE forwarders ADD COLUMN nudge_count INTEGER DEFAULT 0"),
                 ("viber_number", "ALTER TABLE forwarders ADD COLUMN viber_number VARCHAR(100)"),
+                ("fb_outreach_status", "ALTER TABLE forwarders ADD COLUMN fb_outreach_status VARCHAR(40)"),
+                ("fb_outreach_reason", "ALTER TABLE forwarders ADD COLUMN fb_outreach_reason TEXT"),
+                ("fb_outreach_checked_at", "ALTER TABLE forwarders ADD COLUMN fb_outreach_checked_at DATETIME"),
+                ("wa_status", "ALTER TABLE forwarders ADD COLUMN wa_status VARCHAR(40)"),
+                ("wa_sent_number", "ALTER TABLE forwarders ADD COLUMN wa_sent_number VARCHAR(64)"),
+                ("wa_last_checked_at", "ALTER TABLE forwarders ADD COLUMN wa_last_checked_at DATETIME"),
             ]
             for col_name, ddl in migrations:
                 if col_name not in existing_cols:
@@ -76,6 +82,10 @@ async def init_db() -> None:
                 ("inbox_watcher_enabled", "ALTER TABLE app_settings ADD COLUMN inbox_watcher_enabled BOOLEAN DEFAULT 0"),
                 ("active_hours_start", "ALTER TABLE app_settings ADD COLUMN active_hours_start INTEGER DEFAULT 9"),
                 ("active_hours_end", "ALTER TABLE app_settings ADD COLUMN active_hours_end INTEGER DEFAULT 20"),
+                ("wa_outreach_enabled", "ALTER TABLE app_settings ADD COLUMN wa_outreach_enabled BOOLEAN DEFAULT 0"),
+                ("wa_daily_limit", "ALTER TABLE app_settings ADD COLUMN wa_daily_limit INTEGER DEFAULT 12"),
+                ("wa_min_delay_sec", "ALTER TABLE app_settings ADD COLUMN wa_min_delay_sec INTEGER DEFAULT 90"),
+                ("wa_max_delay_sec", "ALTER TABLE app_settings ADD COLUMN wa_max_delay_sec INTEGER DEFAULT 180"),
             ]
             for col_name, ddl in s_migrations:
                 if col_name not in s_cols:

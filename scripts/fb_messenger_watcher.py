@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any
 import httpx
 from playwright.sync_api import sync_playwright
+from fb_contacts import parse_contacts_from_text_and_links
 from fb_lock import current_lock_owner, fb_browser_lock
 from fb_human import (
     detect_automated_bot_reply,
@@ -36,6 +37,7 @@ from fb_safety import (
     validate_outbound_reply,
     verify_messenger_recipient,
 )
+from flight_recorder import record_flight_event, reset_channel_streak
 
 from runtime_paths import APP_ROOT, DATA_DIR
 
@@ -289,6 +291,71 @@ def extract_inbound_media(page) -> list[dict[str, str]]:
         return []
 
 
+def record_dead_thread_strike(state: dict[str, Any], tid: str, max_strikes: int = 2) -> tuple[bool, int]:
+    """
+    Tracks consecutive 'Facebook user' (header_not_hydrated) failures per thread_id.
+    After `max_strikes` hits, permanently retires the dead thread so it stops looping every 3 minutes.
+    Returns (is_retired, strike_count).
+    """
+    strikes = state.setdefault("dead_thread_strikes", {})
+    retired = state.setdefault("retired_dead_threads", [])
+    key = str(tid).strip()
+    if not key:
+        return False, 0
+    cnt = int(strikes.get(key, 0)) + 1
+    strikes[key] = cnt
+    if cnt >= max_strikes:
+        if key not in retired:
+            retired.append(key)
+        return True, cnt
+    return False, cnt
+
+
+def run_fb_presend_critic(
+    client: httpx.Client,
+    fid: int,
+    draft_text: str,
+    inbound_text: str,
+    last_outbound: str = "",
+) -> tuple[bool, str, str]:
+    """
+    2nd-Pass Pre-Send AI Critic via POST /api/forwarders/{fid}/review-draft (parity with Alibaba).
+    Returns (approved, final_text, reason).
+    """
+    try:
+        r = client.post(
+            f"/api/forwarders/{fid}/review-draft",
+            json={
+                "draft": draft_text,
+                "latest_inbound": (inbound_text or "")[:800],
+                "last_outbound": (last_outbound or "")[:400],
+                "channel": "facebook",
+            },
+            timeout=30.0,
+        )
+        if r.status_code == 200:
+            rj = r.json()
+            passed = bool(rj.get("passed", True))
+            final_txt = (rj.get("text") or draft_text).strip()
+            issues = rj.get("issues") or []
+            reason = ", ".join(str(x) for x in issues) if issues else "ok"
+            return passed, final_txt, reason
+    except Exception as exc:
+        log_live(f"  [CRITIC_UNAVAILABLE] Proceeding with Layer-1 safety gate ({exc})")
+    return True, draft_text, "critic_fallback_pass"
+
+
+def send_fb_telegram_mirror(api_base: str, company_name: str, inbound_text: str, sent_reply: str) -> bool:
+    """Real-time Telegram transcript mirror ('Supplier -> Bot') for every live FB Messenger reply."""
+    inb_snip = re.sub(r"\s+", " ", (inbound_text or "").strip())[:240]
+    bot_snip = re.sub(r"\s+", " ", (sent_reply or "").strip())[:280]
+    return send_telegram_alert(
+        api_base,
+        f"FB Messenger Reply — {company_name}",
+        f'Supplier: "{inb_snip}"\nBot: "{bot_snip}"',
+    )
+
+
 def sanitize_outbound(text: str) -> str:
     """HARD RULE: our warehouse must NEVER be called 'HC'/'HC Warehouse' in outbound FB
     messages. Leaks came from stored ddp_notes + campaign defaults (2026-12-03 YDL/KingLogistics).
@@ -350,6 +417,8 @@ def run_watcher(cdp_url: str, api_base: str, max_replies: int, live: bool) -> di
     state.setdefault("last_outbound_by_thread", {})
     state.setdefault("seen_media_urls", [])
     state.setdefault("daily_sent", {})
+    state.setdefault("dead_thread_strikes", {})
+    state.setdefault("retired_dead_threads", [])
 
     pause_until = state.get("account_pause_until")
     if pause_until:
@@ -367,7 +436,7 @@ def run_watcher(cdp_url: str, api_base: str, max_replies: int, live: bool) -> di
         return {"run_id": run_id, "status": "daily_cap_reached", "messages_drafted_or_sent": 0}
 
     client = httpx.Client(base_url=api_base, timeout=60.0, trust_env=False)
-    forwarders = client.get("/api/forwarders?limit=200").json()
+    forwarders = client.get("/api/forwarders?limit=1000").json()
     fwd_by_name = {f["company_name"].strip().lower(): f for f in forwarders}
     fwd_by_tid: dict[str, dict[str, Any]] = {}
     for f in forwarders:
@@ -380,6 +449,14 @@ def run_watcher(cdp_url: str, api_base: str, max_replies: int, live: bool) -> di
     messages_sent = 0
     checkpoint_hit = False
     findings: list[str] = []
+    scan_stats = {
+        "total_threads": 0,
+        "matched_db": 0,
+        "skipped_quiet": 0,
+        "dead_retired": 0,
+        "replied": 0,
+        "held_by_critic": 0,
+    }
 
     with sync_playwright() as p:
         browser = p.chromium.connect_over_cdp(cdp_url, timeout=30000)
@@ -468,13 +545,16 @@ def run_watcher(cdp_url: str, api_base: str, max_replies: int, live: bool) -> di
                     threads.append(t)
 
             # Direct-thread safety net: ensure all recently contacted FB forwarders with saved thread/page IDs are ALWAYS checked!
+            retired_tids = set(str(x) for x in (state.get("retired_dead_threads") or []))
             for f in forwarders:
                 if f.get("state") in ("COMPLETE_QUALIFIED", "COMPLETE_FLAGGED", "DISQUALIFIED", "DISQUALIFIED_HARD"):
+                    continue
+                if f.get("fb_outreach_status") == "DEAD_FB_ACCOUNT":
                     continue
                 if not f.get("last_contacted_at") and f.get("state") not in ("INITIAL_SENT", "PARTIAL_QUOTE_FOLLOWUP", "REQUESTING_WAREHOUSE_DETAILS"):
                     continue
                 saved_tid = str(f.get("fb_thread_id") or f.get("fb_page_id") or "").strip()
-                if saved_tid and saved_tid not in seen_tids:
+                if saved_tid and saved_tid not in seen_tids and saved_tid not in retired_tids:
                     seen_tids.add(saved_tid)
                     threads.append({
                         "thread_id": saved_tid,
@@ -483,12 +563,15 @@ def run_watcher(cdp_url: str, api_base: str, max_replies: int, live: bool) -> di
                         "preview": "",
                     })
 
-            log_live(f"Found {len(threads)} Messenger threads to inspect (unread={len(unread_threads)} + inbox + direct IDs).")
+            scan_stats["total_threads"] = len(threads)
+            log_live(f"Found {len(threads)} Messenger threads to inspect (unread={len(unread_threads)} + inbox + direct IDs, retired_dead={len(retired_tids)}).")
             inspected_fwd_ids: set[int] = set()
             for th in threads or []:
                 if live and (sent_today + messages_sent) >= max_replies:
                     break
-                tid = th["thread_id"]
+                tid = str(th["thread_id"]).strip()
+                if tid in retired_tids:
+                    continue
                 label = (th.get("label") or "").strip()
                 preview = (th.get("preview") or "").strip().lower()
 
@@ -504,6 +587,7 @@ def run_watcher(cdp_url: str, api_base: str, max_replies: int, live: bool) -> di
                 if matched["id"] in inspected_fwd_ids:
                     continue
                 inspected_fwd_ids.add(matched["id"])
+                scan_stats["matched_db"] += 1
 
                 # Skip forwarders already escalated to a human agent
                 if matched["id"] in set(state.get("needs_human_forwarders") or []):
@@ -523,6 +607,7 @@ def run_watcher(cdp_url: str, api_base: str, max_replies: int, live: bool) -> di
 
                 # Quick pre-check: if sidebar preview explicitly starts with "You:", we sent the last message!
                 if preview.startswith("you:"):
+                    scan_stats["skipped_quiet"] += 1
                     log_live(f"Skipping {matched['company_name']} (thread={tid}): waiting for their reply (last msg is ours).")
                     continue
 
@@ -540,8 +625,31 @@ def run_watcher(cdp_url: str, api_base: str, max_replies: int, live: bool) -> di
 
                 ok_rec, rec_reason = verify_messenger_recipient(page, matched["company_name"], tid)
                 if not ok_rec:
-                    log_live(f"[ABORT_SAFETY] Skipping {matched['company_name']} (thread={tid}): {rec_reason}")
+                    if rec_reason.startswith("header_not_hydrated"):
+                        retired_now, strike_cnt = record_dead_thread_strike(state, tid, max_strikes=2)
+                        save_state(state)
+                        if retired_now:
+                            retired_tids.add(tid)
+                            scan_stats["dead_retired"] += 1
+                            log_live(f"[RETIRED DEAD THREAD] {matched['company_name']} (thread={tid}): {rec_reason} x{strike_cnt} — retiring permanently.")
+                            try:
+                                client.patch(
+                                    f"/api/forwarders/{matched['id']}",
+                                    json={
+                                        "fb_outreach_status": "DEAD_FB_ACCOUNT",
+                                        "fb_outreach_reason": f"Retired dead Messenger thread after {strike_cnt}x {rec_reason}",
+                                    },
+                                )
+                            except Exception:
+                                pass
+                        else:
+                            log_live(f"[ABORT_SAFETY] Skipping {matched['company_name']} (thread={tid}): {rec_reason} (strike {strike_cnt}/2)")
+                    else:
+                        log_live(f"[ABORT_SAFETY] Skipping {matched['company_name']} (thread={tid}): {rec_reason}")
                     continue
+                elif tid in (state.get("dead_thread_strikes") or {}):
+                    state["dead_thread_strikes"].pop(tid, None)
+                    save_state(state)
 
                 extracted = extract_thread_messages(page)
                 if extracted.get("wrong_page"):
@@ -585,6 +693,7 @@ def run_watcher(cdp_url: str, api_base: str, max_replies: int, live: bool) -> di
 
                 is_our_msg = bool(last_item["is_ours"]) if last_item else True
                 if is_our_msg:
+                    scan_stats["skipped_quiet"] += 1
                     state["thread_last_hash"][tid] = f"v3:{len(last_text)}:{last_text[-140:]}:media=0"
                     save_state(state)
                     log_live(f"Skipping {matched['company_name']} (thread={tid}): latest bubble is our own message.")
@@ -593,6 +702,7 @@ def run_watcher(cdp_url: str, api_base: str, max_replies: int, live: bool) -> di
                 # Automated Away-Message Bot Detector (never loop against a Page auto-away responder!)
                 bot_kind = detect_automated_bot_reply(last_text)
                 if bot_kind and not new_media:
+                    scan_stats["skipped_quiet"] += 1
                     sig_away = f"away:{len(last_text)}:{last_text[-80:]}"
                     if state["thread_last_hash"].get(tid) != sig_away:
                         state["thread_last_hash"][tid] = sig_away
@@ -602,9 +712,11 @@ def run_watcher(cdp_url: str, api_base: str, max_replies: int, live: bool) -> di
 
                 sig = f"v3:{len(last_text)}:{last_text[-140:]}:media={len(new_media)}"
                 if state["thread_last_hash"].get(tid) == sig and not new_media:
+                    scan_stats["skipped_quiet"] += 1
                     continue
 
                 if not new_media and is_ack_or_checking_only(last_text):
+                    scan_stats["skipped_quiet"] += 1
                     state["thread_last_hash"][tid] = sig
                     save_state(state)
                     log_live(f"[WAIT_CHECKING] {matched['company_name']} (thread={tid}): ack/checking hold ({last_text[:70]!r}) — waiting patiently.")
@@ -648,6 +760,22 @@ def run_watcher(cdp_url: str, api_base: str, max_replies: int, live: bool) -> di
                     latest_burst.append(m["text"])
                 latest_burst.reverse()
                 inbound_only = "\n".join(latest_burst)[-1500:] or last_text or "(Rate card image attached)"
+
+                # Zero-waste contact extraction from inbound Messenger replies (WhatsApp / Viber / Phone / Email / WeChat)
+                try:
+                    inb_contacts = parse_contacts_from_text_and_links(inbound_only)
+                    cpatch: dict[str, Any] = {}
+                    for ck in ("whatsapp_number", "viber_number", "primary_email", "wechat_id"):
+                        if inb_contacts.get(ck) and not matched.get(ck):
+                            cpatch[ck] = inb_contacts[ck]
+                    if inb_contacts.get("phone_numbers"):
+                        cpatch["phone_numbers"] = inb_contacts["phone_numbers"]
+                    if cpatch:
+                        client.patch(f"/api/forwarders/{matched['id']}", json=cpatch)
+                        matched.update(cpatch)
+                        log_live(f"  [INBOUND CONTACTS CAPTURED] {matched['company_name']}: {cpatch}")
+                except Exception:
+                    pass
 
                 # Human Escalation Check: never auto-reply to angry/bot/call/legal/off-topic messages!
                 esc_reason = detect_needs_human_escalation(inbound_only)
@@ -736,9 +864,57 @@ def run_watcher(cdp_url: str, api_base: str, max_replies: int, live: bool) -> di
                                 f"Draft sana: \"{reply_msg[:220]}\"",
                             )
                             continue
+
+                        # 2nd-Pass Pre-Send AI Critic + Auto-Hold (full parity with Alibaba watcher!)
+                        last_out_prev = state["last_outbound_by_thread"].get(tid) or ""
+                        critic_ok, critic_text, critic_reason = run_fb_presend_critic(
+                            client,
+                            matched["id"],
+                            reply_msg,
+                            inbound_only,
+                            last_outbound=last_out_prev,
+                        )
+                        if not critic_ok:
+                            scan_stats["held_by_critic"] += 1
+                            nh = set(state.get("needs_human_forwarders") or [])
+                            nh.add(matched["id"])
+                            state["needs_human_forwarders"] = sorted(nh)
+                            save_state(state)
+                            log_live(f"[CRITIC HOLD] {matched['company_name']} ({critic_reason}): {reply_msg[:110]}")
+                            findings.append(f"[CRITIC HOLD] {matched['company_name']}: {critic_reason}")
+                            if live:
+                                record_flight_event(
+                                    channel="facebook",
+                                    job="fb_messenger_watcher",
+                                    event="critic_hold",
+                                    detail=f"Critic held FB reply ({critic_reason}): {reply_msg[:180]}",
+                                    page=page,
+                                    forwarder_id=matched["id"],
+                                    company_name=matched["company_name"],
+                                    url=page.url,
+                                    api_base=api_base,
+                                )
+                            send_telegram_alert(
+                                api_base,
+                                f"CRITIC HOLD (Facebook) — {matched['company_name']}",
+                                f"Bakit pinigil: {critic_reason}\n"
+                                f'Supplier: "{inbound_only[:220]}"\n'
+                                f'Blocked Draft: "{reply_msg[:220]}"\n'
+                                f"Pakisilip sa Messenger kung gusto mong i-reply manually.",
+                            )
+                            continue
+
+                        reply_msg = sanitize_outbound(critic_text)
+                        ok_out2, out_reason2 = validate_outbound_reply(reply_msg, matched["company_name"], inbound_only)
+                        if not ok_out2:
+                            log_live(f"[BLOCKED_POST_CRITIC] {matched['company_name']} ({out_reason2}): {reply_msg[:100]}")
+                            continue
+
                         if live:
                             if send_messenger_reply(page, reply_msg, expected_company=matched["company_name"], expected_tid=tid):
+                                reset_channel_streak("facebook")
                                 messages_sent += 1
+                                scan_stats["replied"] += 1
                                 state["daily_sent"][today_key] = sent_today + messages_sent
                                 state["thread_reply_counts"][tid] = thread_replies_so_far + 1
                                 state["last_outbound_by_thread"][tid] = reply_msg
@@ -751,11 +927,23 @@ def run_watcher(cdp_url: str, api_base: str, max_replies: int, live: bool) -> di
                                     )
                                 except Exception:
                                     pass
+                                send_fb_telegram_mirror(api_base, matched["company_name"], inbound_only, reply_msg)
                                 log_live(f"[SENT LIVE REPLY] to {matched['company_name']} ({new_state}): {reply_msg[:110]}...")
                                 findings.append(f"[LIVE REPLY] {matched['company_name']} ({new_state})")
                                 time.sleep(random.randint(25, 55))
                             else:
                                 log_live(f"Could not find Messenger composer to reply to {matched['company_name']}.")
+                                record_flight_event(
+                                    channel="facebook",
+                                    job="fb_messenger_watcher",
+                                    event="no_composer",
+                                    detail=f"Could not find Messenger composer for {matched['company_name']} (thread={tid})",
+                                    page=page,
+                                    forwarder_id=matched["id"],
+                                    company_name=matched["company_name"],
+                                    url=page.url,
+                                    api_base=api_base,
+                                )
                         else:
                             log_live(f"[DRY-RUN REPLY READY] {matched['company_name']} ({new_state}): {reply_msg[:110]}...")
                             findings.append(f"[DRY-RUN {new_state}] {matched['company_name']}: {reply_msg[:120]}")
@@ -833,7 +1021,23 @@ def run_watcher(cdp_url: str, api_base: str, max_replies: int, live: bool) -> di
                 save_state(state)
                 findings.append(f"Sent {nudges_sent} polite 48h nudge(s).")
 
-        if not checkpoint_hit:
+        log_live(
+            f"Scan summary: {scan_stats['total_threads']} threads -> {scan_stats['matched_db']} matched DB, "
+            f"{scan_stats['skipped_quiet']} skipped (ours/away/checking), {scan_stats['dead_retired']} dead retired, "
+            f"{scan_stats['replied']} replied, {scan_stats['held_by_critic']} held by critic."
+        )
+
+        if checkpoint_hit:
+            record_flight_event(
+                channel="facebook",
+                job="fb_messenger_watcher",
+                event="checkpoint",
+                detail="Facebook checkpoint/login wall detected in Messenger watcher",
+                page=page,
+                url=page.url,
+                api_base=api_base,
+            )
+        else:
             human_return_home(page, scroll_once=True)
             log_live("Returned Chrome to Facebook Home Feed (not parked inside Messenger).")
 

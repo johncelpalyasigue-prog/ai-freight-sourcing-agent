@@ -190,7 +190,13 @@ export const ForwarderDrawer: React.FC<ForwarderDrawerProps> = ({ forwarderId, o
               )}
               {fwd.viber_number && (
                 <span className="inline-flex items-center gap-1 rounded-sm border border-[#D4C4F4] bg-[#F5F0FF] px-1.5 py-0.5 text-[10px] font-semibold text-[#5B21B6]">
-                  <span>VIBER {fwd.viber_number}</span>
+                  <a
+                    href={`viber://chat?number=%2B${fwd.viber_number.replace(/\D/g, "")}`}
+                    className="hover:underline"
+                    title="Open in Viber Desktop"
+                  >
+                    VIBER {fwd.viber_number}
+                  </a>
                   <button
                     onClick={() => copyContactVal("Viber", fwd.viber_number!)}
                     className="ml-0.5 rounded hover:text-hull"
@@ -241,6 +247,22 @@ export const ForwarderDrawer: React.FC<ForwarderDrawerProps> = ({ forwarderId, o
               <div className="flex items-center gap-1 text-[11px] text-ink-muted">
                 <MapPin className="h-3 w-3 shrink-0 text-ink-subtle" strokeWidth={1.75} />
                 <span>{fwd.maps_address}</span>
+              </div>
+            )}
+            {(fwd.fb_outreach_status || fwd.wa_status) && (
+              <div className="flex flex-wrap items-center gap-2 pt-0.5 font-mono text-[10px]">
+                {fwd.fb_outreach_status && (
+                  <span className="rounded-sm border border-rule bg-paper px-1.5 py-0.5 text-ink-muted">
+                    FB Proof: <strong className="text-hull">{fwd.fb_outreach_status}</strong>
+                    {fwd.fb_outreach_reason ? ` — ${fwd.fb_outreach_reason}` : ""}
+                  </span>
+                )}
+                {fwd.wa_status && (
+                  <span className="rounded-sm border border-[#B7DFC9] bg-[#ECF7F1] px-1.5 py-0.5 font-semibold text-[#157347]">
+                    WA: {fwd.wa_status}
+                    {fwd.wa_sent_number ? ` (${fwd.wa_sent_number})` : ""}
+                  </span>
+                )}
               </div>
             )}
           </div>

@@ -20,13 +20,16 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import random
+import re
 import time
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable
 
 import httpx
 
+from fb_contacts import parse_contacts_from_text_and_links
 from fb_human import human_click_locator, human_idle, human_move_to, human_scroll, human_type
 
 
@@ -291,12 +294,10 @@ def connect_over_cdp_with_recovery(
 
 def get_alibaba_warmup_daily_cap(state: dict[str, Any]) -> int:
     """
-    Gradual anti-bot daily warm-up cap for Alibaba cold outreach:
-      - Day 1 (0–1 active days): 6 / day
-      - Day 2–3 (2–3 active days): 8 / day
-      - Day 4+ (>= 4 active days): 12 / day
-    Automatically drops back to 6 / day if a verification/CAPTCHA gate occurred within the last 72h.
+    Daily cap for Alibaba cold outreach (bypassed when disable_warmup/daily_cap_override is set).
     """
+    if state.get("disable_warmup") or state.get("daily_cap_override") or os.environ.get("FREIGHT_DISABLE_WARMUP") == "1":
+        return int(state.get("daily_cap_override") or 30)
     last_gate = state.get("last_gate_hit_at")
     if last_gate:
         try:
@@ -320,9 +321,87 @@ def get_alibaba_warmup_daily_cap(state: dict[str, Any]) -> int:
 ALIBABA_CONTACT_BUTTON_SELECTORS = (
     'button:has-text("Chat now")',
     'a:has-text("Chat now")',
+    'button:has-text("Chat Now")',
+    'a:has-text("Chat Now")',
+    'a[href*="onetalk.alibaba.com"]',
+    '[data-role*="chat" i]',
+    '[class*="chat-now" i]',
     'button:has-text("Contact supplier")',
     'a:has-text("Contact supplier")',
+    'button:has-text("Contact Supplier")',
+    'a:has-text("Contact Supplier")',
+    'button:has-text("Send Inquiry")',
+    'a:has-text("Send Inquiry")',
 )
+_ALI_SHOP_RE = re.compile(r"^(https?://[a-z0-9\-]+\.en\.alibaba\.com)", re.IGNORECASE)
+
+
+def build_alibaba_store_urls(url: str | None) -> tuple[str | None, str | None]:
+    """Returns (storefront_root_url, contactinfo_url) for any *.en.alibaba.com supplier URL."""
+    m = _ALI_SHOP_RE.match((url or "").strip())
+    if not m:
+        return None, None
+    base = m.group(1).rstrip("/")
+    return f"{base}/", f"{base}/contactinfo.html"
+
+
+def scrape_alibaba_store_contacts(
+    page: Any,
+    store_url: str | None,
+    *,
+    check_contactinfo: bool = True,
+    detect_gate_fn: Callable[[Any], bool] | None = None,
+) -> dict[str, Any]:
+    """
+    Deep contact extractor for Alibaba storefronts (0 LLM tokens):
+    Reads current page (company_profile.html) + optionally /contactinfo.html using fb_contacts.py
+    to capture WhatsApp, Viber, Phone (+63/+86), WeChat, and Email.
+    """
+    def _read_dom(pg) -> tuple[str, list[str]]:
+        try:
+            res = pg.evaluate(
+                """() => {
+                  const text = (document.body ? document.body.innerText : '') || '';
+                  const links = Array.from(document.querySelectorAll('a[href]')).map(a => a.href || '').filter(Boolean);
+                  return { text: text.slice(0, 14000), links: links.slice(0, 120) };
+                }"""
+            ) or {}
+            return str(res.get("text") or ""), list(res.get("links") or [])
+        except Exception:
+            return "", []
+
+    txt1, links1 = _read_dom(page)
+    merged = parse_contacts_from_text_and_links(txt1, links1)
+
+    if check_contactinfo and not (merged.get("whatsapp_number") and merged.get("viber_number")):
+        _, contact_url = build_alibaba_store_urls(store_url or getattr(page, "url", None))
+        if contact_url and contact_url.lower() not in (getattr(page, "url", "") or "").lower():
+            orig_url = getattr(page, "url", None)
+            try:
+                page.goto(contact_url, wait_until="domcontentloaded", timeout=25000)
+                page.wait_for_timeout(1600)
+                if not (detect_gate_fn and detect_gate_fn(page)):
+                    txt2, links2 = _read_dom(page)
+                    extra = parse_contacts_from_text_and_links(txt2, links2)
+                    for k in ("primary_email", "whatsapp_number", "viber_number", "wechat_id"):
+                        if extra.get(k) and not merged.get(k):
+                            merged[k] = extra[k]
+                    if extra.get("phone_numbers"):
+                        existing = list(merged.get("phone_numbers") or [])
+                        for p in extra["phone_numbers"]:
+                            if p not in existing:
+                                existing.append(p)
+                        merged["phone_numbers"] = existing[:5]
+            except Exception:
+                pass
+            finally:
+                if orig_url and orig_url != contact_url:
+                    try:
+                        page.goto(orig_url, wait_until="domcontentloaded", timeout=25000)
+                        page.wait_for_timeout(900)
+                    except Exception:
+                        pass
+    return merged
 ALIBABA_COMPOSER_SELECTORS = (
     "textarea.send-textarea",
     "textarea#inquiry-content",
@@ -380,39 +459,65 @@ def open_alibaba_supplier_composer(
     page: Any,
     detect_gate_fn: Callable[[Any], bool],
     *,
-    wait_seconds: float = 12.0,
+    wait_seconds: float = 18.0,
 ) -> tuple[Any, Any, Any, str]:
     """
     Opens a supplier's chat/inquiry composer, preferring real-time 'Chat now' (OneTalk)
-    over DOM-earlier 'Contact supplier' inquiry links.
+    over DOM-earlier 'Contact supplier' inquiry links. If company_profile.html has no working
+    button/composer, falls back once to the storefront root (https://<shop>.en.alibaba.com/).
     Returns (target_page, composer_ctx, box, status) where status is one of:
     'ready', 'no_button', 'gate_hit', 'no_composer'.
     """
-    chat_btn = find_visible_locator(page, ALIBABA_CONTACT_BUTTON_SELECTORS)
-    if chat_btn is None:
-        return page, None, None, "no_button"
+    def _attempt_click_and_find(pg) -> tuple[Any, Any, Any, str]:
+        chat_btn = find_visible_locator(pg, ALIBABA_CONTACT_BUTTON_SELECTORS)
+        if chat_btn is None:
+            return pg, None, None, "no_button"
 
-    prev_tab_count = len(ctx.pages)
-    if not human_click_locator(page, chat_btn, timeout_ms=4000):
-        try:
-            chat_btn.click(timeout=4000)
-        except Exception:
-            return page, None, None, "no_composer"
-    human_idle(page, 2.5, 4.5)
+        prev_tab_count = len(ctx.pages)
+        if not human_click_locator(pg, chat_btn, timeout_ms=4000):
+            try:
+                chat_btn.click(timeout=4000)
+            except Exception:
+                return pg, None, None, "no_composer"
+        human_idle(pg, 2.5, 4.5)
 
-    target_page = ctx.pages[-1] if len(ctx.pages) > prev_tab_count else page
+        t_page = ctx.pages[-1] if len(ctx.pages) > prev_tab_count else pg
+        if t_page is not pg:
+            try:
+                t_page.wait_for_load_state("domcontentloaded", timeout=15000)
+            except Exception:
+                pass
+        if detect_gate_fn(t_page):
+            return t_page, None, None, "gate_hit"
+
+        c_ctx, bx = _find_alibaba_composer(t_page, wait_seconds=wait_seconds)
+        if bx is None or c_ctx is None:
+            return t_page, None, None, "no_composer"
+        return t_page, c_ctx, bx, "ready"
+
+    target_page, composer_ctx, box, status = _attempt_click_and_find(page)
+    if status in ("ready", "gate_hit"):
+        return target_page, composer_ctx, box, status
+
+    # Clean up failed popup tab before trying storefront root fallback
     if target_page is not page:
         try:
-            target_page.wait_for_load_state("domcontentloaded", timeout=15000)
+            target_page.close()
         except Exception:
             pass
-    if detect_gate_fn(target_page):
-        return target_page, None, None, "gate_hit"
 
-    composer_ctx, box = _find_alibaba_composer(target_page, wait_seconds=wait_seconds)
-    if box is None or composer_ctx is None:
-        return target_page, None, None, "no_composer"
-    return target_page, composer_ctx, box, "ready"
+    root_url, _ = build_alibaba_store_urls(getattr(page, "url", None))
+    if root_url and root_url.rstrip("/") != (getattr(page, "url", "") or "").rstrip("/"):
+        try:
+            page.goto(root_url, wait_until="domcontentloaded", timeout=30000)
+            human_idle(page, 1.8, 3.2)
+            if detect_gate_fn(page):
+                return page, None, None, "gate_hit"
+            return _attempt_click_and_find(page)
+        except Exception:
+            pass
+
+    return page, None, None, status
 
 
 def _read_composer_text(box: Any) -> str:

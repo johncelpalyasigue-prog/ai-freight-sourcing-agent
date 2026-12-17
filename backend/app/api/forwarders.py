@@ -1,6 +1,6 @@
 from datetime import datetime, timedelta, timezone
 import json
-from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
+from fastapi import APIRouter, Body, Depends, File, Form, HTTPException, Query, UploadFile
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
@@ -152,6 +152,10 @@ async def update_forwarder_contact(
         if isinstance(v, str):
             v = v.strip() or None
         setattr(fwd, k, v)
+    if "fb_outreach_status" in data or "fb_outreach_reason" in data:
+        fwd.fb_outreach_checked_at = datetime.now(timezone.utc)
+    if "wa_status" in data or "wa_sent_number" in data:
+        fwd.wa_last_checked_at = datetime.now(timezone.utc)
     if incoming_phones is not None:
         try:
             existing_phones = json.loads(fwd.phone_numbers_json or "[]")
@@ -374,6 +378,43 @@ async def get_assisted_draft(
     settings = await get_or_create_settings(db)
     draft = await generate_assisted_draft(db, settings, fwd, channel=channel, stage_override=stage_override)
     return AssistedDraftResponse(**draft)
+
+
+@router.post("/{forwarder_id}/review-draft")
+async def review_forwarder_draft(
+    forwarder_id: int,
+    payload: dict = Body(...),
+    db: AsyncSession = Depends(get_db),
+):
+    """2nd-pass Pre-Send AI Critic endpoint for Alibaba/FB watchers before clicking Send."""
+    from app.services.chat_reviewer import review_outbound_draft
+    from app.services.llm_client import load_product_facts_from_skill
+
+    res = await db.execute(
+        select(Forwarder).options(selectinload(Forwarder.messages)).where(Forwarder.id == forwarder_id)
+    )
+    fwd = res.scalar_one_or_none()
+    if fwd is None:
+        raise HTTPException(status_code=404, detail="Forwarder not found")
+    settings = await get_or_create_settings(db)
+    draft_text = str(payload.get("draft") or "").strip()
+    inbound_text = str(payload.get("inbound") or "").strip()
+    channel = str(payload.get("channel") or "alibaba").strip().lower()
+    last_out = ""
+    for m in reversed(list(fwd.messages or [])):
+        if m.direction == "outbound":
+            last_out = (m.body_original or "")[:240]
+            break
+    result = await review_outbound_draft(
+        settings=settings,
+        draft=draft_text,
+        company_name=fwd.company_name,
+        forwarder_latest_inbound=inbound_text,
+        last_our_outbound=last_out,
+        product_facts=load_product_facts_from_skill(),
+        channel=channel,
+    )
+    return result
 
 
 @router.post("/{forwarder_id}/mark-assisted-sent", response_model=MessageOut)

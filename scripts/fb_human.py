@@ -7,7 +7,9 @@ Shared across fb_group_harvester.py, fb_auto_chatter.py, fb_messenger_watcher.py
 from __future__ import annotations
 
 import math
+import os
 import random
+import re
 import time
 from datetime import datetime
 from typing import Any
@@ -34,6 +36,10 @@ NON_FREIGHT_RED_FLAGS = (
     "desiccant", "silica gel", "moisture absorber", "container dry", "calcium chloride",
     "packaging bag", "carton manufacturer", "led manufacturer", "lighting factory",
     "machinery co", "equipment co", "hardware factory", "plastic factory",
+    "duty free", "duty-free", "airport departure", "international departure",
+    "ferragamo", "菲拉格慕", "免税", "出发大厅", "travel guide", "travel for dummies",
+    "filipinos in china", "expat", "sewing machine", "visa agency", "hotel booking",
+    "boutique", "cosmetics store", "perfume store",
 )
 
 AWAY_BOT_SIGNALS = (
@@ -56,7 +62,11 @@ _CURSOR_POS: dict[int, tuple[float, float]] = {}
 
 
 def get_warmup_daily_cap(state: dict[str, Any]) -> int:
-    """Progressive account warm-up cap: Days 1-3 -> 5/day, Days 4-7 -> 8/day, Day 8+ -> 12/day."""
+    """Progressive account warm-up cap (bypassed when disable_warmup/daily_cap_override is set; safe default 20/day for FB)."""
+    if state.get("disable_warmup") or state.get("daily_cap_override") or os.environ.get("FREIGHT_DISABLE_WARMUP") == "1":
+        env_cap = os.environ.get("FREIGHT_FB_DAILY_CAP")
+        default_cap = int(env_cap) if (env_cap and env_cap.isdigit()) else 20
+        return int(state.get("daily_cap_override") or default_cap)
     first_str = state.get("first_live_date")
     today_str = datetime.now().strftime("%Y-%m-%d")
     if not first_str:
@@ -411,17 +421,126 @@ def human_between_dm_break(page, min_s: int = 45, max_s: int = 115) -> int:
     return wait_s
 
 
-def detect_service_modes(text: str) -> str:
-    """Tags a lead's advertised capabilities ('air,lcl,fcl', 'air', 'sea', etc.)."""
+def detect_service_modes(text: str, include_fcl: bool = True) -> str:
+    """Tags a lead's advertised capabilities ('air,lcl', 'air', 'lcl', etc.)."""
     low = (text or "").lower()
     modes: list[str] = []
-    if any(k in low for k in ("airfreight", "air freight", "air cargo", "air & sea", "air/sea", "空运", "/kg", "per kg")):
+    if any(k in low for k in ("airfreight", "air freight", "air cargo", "air express", "air & sea", "air/sea", "空运", "/kg", "per kg")):
         modes.append("air")
     if any(k in low for k in ("lcl", "cbm", "sea cargo", "sea freight", "海运", "散货")):
         modes.append("lcl")
-    if any(k in low for k in ("fcl", "20ft", "40ft", "40hq", "整柜")):
+    if include_fcl and any(k in low for k in ("fcl", "20ft", "40ft", "40hq", "整柜")):
         modes.append("fcl")
     return ",".join(modes) if modes else ""
+
+
+def detect_air_lcl_modes(text: str) -> str:
+    """Air Freight + LCL Sea Freight ONLY mode detector (strictly strips FCL)."""
+    return detect_service_modes(text, include_fcl=False)
+
+
+_REL_AGE_RE = re.compile(r"\b(\d{1,3})\s*(m|min|mins|h|hr|hrs|d|day|days|w|wk|wks|mo|mos|month|months|y|yr|yrs|year|years)\b", re.I)
+_MONTH_DATE_RE = re.compile(
+    r"\b(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|"
+    r"sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\s+(\d{1,2})(?:,?\s*(\d{4}))?\b",
+    re.I,
+)
+_MONTH_MAP = {
+    "jan": 1, "feb": 2, "mar": 3, "apr": 4, "may": 5, "jun": 6,
+    "jul": 7, "aug": 8, "sep": 9, "oct": 10, "nov": 11, "dec": 12,
+}
+
+
+def parse_fb_post_age_days(snippet: str, now: datetime | None = None) -> int | None:
+    """
+    Parses Facebook relative timestamps ('2d', '3w', '4y', 'Yesterday') or explicit dates
+    ('January 12, 2024', 'October 5') into age in days. Returns the FRESHEST (smallest) age found,
+    or None if no reliable post timestamp is present.
+    """
+    ref = now or datetime.now()
+    txt = (snippet or "").strip()
+    if not txt:
+        return None
+    ages: list[int] = []
+    low = txt.lower()
+    if any(tok in low for tok in ("just now", "yesterday", "today")):
+        ages.append(1)
+
+    for m in _REL_AGE_RE.finditer(txt):
+        num = int(m.group(1))
+        unit = m.group(2).lower()
+        if unit in ("m", "min", "mins", "h", "hr", "hrs"):
+            ages.append(0)
+        elif unit in ("d", "day", "days") and num <= 90:
+            ages.append(num)
+        elif unit in ("w", "wk", "wks") and num <= 52:
+            ages.append(num * 7)
+        elif unit in ("mo", "mos", "month", "months") and num <= 60:
+            ages.append(num * 30)
+        elif unit in ("y", "yr", "yrs", "year", "years") and num <= 15:
+            ages.append(num * 365)
+
+    for m in _MONTH_DATE_RE.finditer(txt):
+        mon = _MONTH_MAP.get(m.group(1)[:3].lower())
+        day = int(m.group(2))
+        yr_str = m.group(3)
+        if not mon or day < 1 or day > 31:
+            continue
+        yr = int(yr_str) if yr_str else ref.year
+        try:
+            dt = datetime(yr, mon, day)
+            # If no year specified and date is slightly in the future, assume previous year
+            if not yr_str and (dt - ref).days > 7:
+                dt = datetime(ref.year - 1, mon, day)
+            diff = (ref - dt).days
+            if 0 <= diff <= 3650:
+                ages.append(diff)
+        except ValueError:
+            continue
+
+    return min(ages) if ages else None
+
+
+def check_fb_page_activity(page, max_age_days: int = 90) -> tuple[bool, str]:
+    """
+    Inspects the newest visible post timestamps on an open Facebook Business Page.
+    Returns (is_active, reason). Skips dead pages whose freshest visible post is older than max_age_days.
+    """
+    try:
+        stamps = page.evaluate(
+            """() => {
+              const main = document.querySelector('div[role="main"]') || document.body;
+              const arts = Array.from(main.querySelectorAll('div[role="article"]')).slice(0, 4);
+              const out = [];
+              for (const a of arts) {
+                const links = Array.from(a.querySelectorAll('a[href*="/posts/"], a[href*="/permalink/"], a[href*="/photos/"], a[aria-label]')).slice(0, 6);
+                for (const l of links) {
+                  const t = (l.getAttribute('aria-label') || l.innerText || '').trim();
+                  if (t && t.length <= 40) out.push(t);
+                }
+                const head = (a.innerText || '').split('\\n').slice(0, 5).join(' ');
+                if (head) out.push(head.slice(0, 120));
+              }
+              return out;
+            }"""
+        ) or []
+    except Exception:
+        return True, "activity_unreadable_allow"
+
+    if not stamps:
+        return True, "no_visible_post_stamps_allow"
+
+    freshest: int | None = None
+    for s in stamps:
+        age = parse_fb_post_age_days(str(s))
+        if age is not None and (freshest is None or age < freshest):
+            freshest = age
+
+    if freshest is None:
+        return True, "no_parsed_date_allow"
+    if freshest > max_age_days:
+        return False, f"stale_inactive_page(newest_post={freshest}d>{max_age_days}d)"
+    return True, f"active_page(newest_post={freshest}d)"
 
 
 def verify_freight_page(page, company_name: str) -> tuple[bool, str, str]:
@@ -443,7 +562,7 @@ def verify_freight_page(page, company_name: str) -> tuple[bool, str, str]:
 
     freight_hits = sum(1 for kw in FREIGHT_CORE_WORDS if kw in low)
     lane_hits = sum(1 for kw in CHINA_PH_LANE_WORDS if kw in low)
-    modes = detect_service_modes(low)
+    modes = detect_air_lcl_modes(low)
 
     if freight_hits == 0:
         return False, "rejected_not_freight_business", ""

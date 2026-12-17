@@ -42,7 +42,7 @@ _VIBER_LABELED_RE = re.compile(
     re.IGNORECASE,
 )
 _WA_LINK_RE = re.compile(r"(?:wa\.me/|api\.whatsapp\.com/send\?[^\"'\s]*phone=)(\+?\d{9,15})", re.IGNORECASE)
-_VIBER_LINK_RE = re.compile(r"viber://(?:chat|add)\?[^\"'\s]*number=([+%\d]{9,20})", re.IGNORECASE)
+_VIBER_LINK_RE = re.compile(r"viber://(?:chat|add)\?[^\"'\s]*number=([+%A-Fa-f\d]{9,24})", re.IGNORECASE)
 _TEL_LINK_RE = re.compile(r"^tel:([+\d\s\-().]{8,22})", re.IGNORECASE)
 
 _BAD_EMAIL_DOMAINS = ("facebook.com", "fb.com", "example.com", "sentry.io", "instagram.com", "messenger.com")
@@ -192,25 +192,72 @@ def parse_contacts_from_text_and_links(
     return out
 
 
+_POSTED_RATE_RE = re.compile(
+    r"(?:(?:php|₱|usd|\$|rmb|¥)\s*\d[\d,]*(?:\.\d+)?\s*(?:/|\s*per\s*)(?:kg|cbm|kilo)|"
+    r"\d[\d,]*(?:\.\d+)?\s*(?:php|₱|usd|\$|rmb|¥)?\s*(?:/kg|per\s*kg|/cbm|per\s*cbm))",
+    re.IGNORECASE,
+)
+
+
+def extract_posted_rate_snippet(text: str) -> str | None:
+    """Extracts a clean posted Air/kg or LCL/CBM rate snippet from FB Page intro or pinned/recent posts."""
+    raw = (text or "").strip()
+    if not raw or not _POSTED_RATE_RE.search(raw):
+        return None
+    lines = [ln.strip() for ln in raw.splitlines() if ln.strip()]
+    matched: list[str] = []
+    for idx, ln in enumerate(lines):
+        if _POSTED_RATE_RE.search(ln) or any(
+            k in ln.lower() for k in ("air cargo", "air freight", "airfreight", "sea cargo", "sea freight", "lcl", "ddp", "cbm", "transit")
+        ):
+            if ln not in matched:
+                matched.append(ln)
+            if idx + 1 < len(lines) and len(matched) < 12:
+                nxt = lines[idx + 1]
+                if nxt not in matched and len(nxt) <= 180:
+                    matched.append(nxt)
+        if len(matched) >= 12:
+            break
+    snippet = "\n".join(matched).strip()
+    return snippet[:1400] if (snippet and _POSTED_RATE_RE.search(snippet)) else None
+
+
 def _read_page_text_and_links(page) -> tuple[str, list[str]]:
     try:
         data = page.evaluate(
             """() => {
               const main = document.querySelector('div[role="main"]') || document.body;
-              const text = (main ? main.innerText : '').slice(0, 9000);
+              const introText = (main ? main.innerText : '').slice(0, 9000);
+              const postSnips = [];
+              if (main) {
+                for (const art of Array.from(main.querySelectorAll('div[role="article"]')).slice(0, 3)) {
+                  const pt = (art.innerText || '').trim();
+                  if (pt.length >= 25) postSnips.push(pt.slice(0, 1500));
+                }
+              }
+              const text = (introText + '\\n' + postSnips.join('\\n---\\n')).slice(0, 14000);
               const links = [];
               const seen = new Set();
               const scope = main || document;
-              for (const a of scope.querySelectorAll('a[href]')) {
-                const h = (a.href || '').trim();
-                if (!h || seen.has(h)) continue;
-                const low = h.toLowerCase();
-                if (low.includes('wa.me') || low.includes('whatsapp') || low.includes('viber') || low.startsWith('tel:') || low.includes('l.facebook.com')) {
-                  seen.add(h);
-                  links.push(h);
+              for (const el of scope.querySelectorAll('a[href], div[role="button"][aria-label], a[aria-label]')) {
+                const h = (el.href || el.getAttribute('data-lynx-uri') || '').trim();
+                const lbl = (el.getAttribute('aria-label') || el.innerText || '').trim();
+                if (h && !seen.has(h)) {
+                  const low = h.toLowerCase();
+                  if (low.includes('wa.me') || low.includes('whatsapp') || low.includes('viber') || low.startsWith('tel:') || low.includes('l.facebook.com')) {
+                    seen.add(h);
+                    links.push(h);
+                  }
+                }
+                if (lbl && lbl.toLowerCase().includes('whatsapp')) {
+                  const digits = lbl.replace(/[^\\d+]/g, '');
+                  if (digits.length >= 9) {
+                    const syn = 'https://wa.me/' + digits.replace(/^\\+/, '');
+                    if (!seen.has(syn)) { seen.add(syn); links.push(syn); }
+                  }
                 }
               }
-              return { text, links: links.slice(0, 40) };
+              return { text, links: links.slice(0, 50) };
             }"""
         ) or {}
         return str(data.get("text") or ""), list(data.get("links") or [])
@@ -254,6 +301,9 @@ def scrape_fb_page_contacts_deep(page, page_url: str, check_about_tab: bool = Tr
     """
     text1, links1 = _read_page_text_and_links(page)
     found = parse_contacts_from_text_and_links(text1, links1)
+    posted_rates = extract_posted_rate_snippet(text1)
+    if posted_rates:
+        found["posted_rate_snippet"] = posted_rates
 
     if check_about_tab and not found.get("whatsapp_number") and not found.get("viber_number"):
         about_url = build_fb_about_contact_url(page_url)

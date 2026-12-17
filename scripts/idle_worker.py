@@ -134,7 +134,7 @@ def _count_alibaba_aux(api_base: str, state: dict[str, Any]) -> tuple[int, int]:
     """Returns (followup_eligible_count, enrich_eligible_count) for Alibaba."""
     try:
         with httpx.Client(base_url=api_base, timeout=20.0, trust_env=False) as c:
-            fwds = c.get("/api/forwarders?limit=300").json()
+            fwds = c.get("/api/forwarders?limit=1000").json()
     except Exception:
         return 0, 0
     nudged = set(state.get("nudged_ids") or [])
@@ -158,13 +158,17 @@ def _count_alibaba_aux(api_base: str, state: dict[str, Any]) -> tuple[int, int]:
 def _count_uncontacted(api_base: str, channel: str, state: dict[str, Any]) -> int:
     try:
         with httpx.Client(base_url=api_base, timeout=20.0, trust_env=False) as c:
-            fwds = c.get("/api/forwarders?limit=300").json()
+            fwds = c.get("/api/forwarders?limit=1000").json()
     except Exception:
         return 0
 
     skip_states = {"COMPLETE_QUALIFIED", "COMPLETE_FLAGGED", "DISQUALIFIED", "DISQUALIFIED_HARD", "UNRESPONSIVE"}
     if channel == "alibaba":
-        contacted_ids = set(state.get("contacted_ids") or []) | set(state.get("skipped_blind_form_ids") or [])
+        contacted_ids = (
+            set(state.get("contacted_ids") or [])
+            | set(state.get("skipped_blind_form_ids") or [])
+            | set(state.get("skipped_unreachable_ids") or [])
+        )
         return sum(
             1
             for f in fwds
@@ -233,23 +237,23 @@ def run_idle_fill(channel: str, api_base: str = "http://127.0.0.1:8000", live: b
             sent_today=sent_today,
             daily_dm_cap=daily_cap,
             harvests_today=harvests_today,
-            max_harvests_per_day=3,
+            max_harvests_per_day=20,
             last_dm_epoch=last_dm,
             last_harvest_epoch=last_harv,
             now_epoch=now,
-            dm_cooldown_mins=25,
-            harvest_cooldown_mins=90,
+            dm_cooldown_mins=5,
+            harvest_cooldown_mins=15,
             min_queue_before_harvest=3,
             followup_eligible_count=fup_eligible,
             followups_today=followups_today,
-            max_followups_per_day=3,
+            max_followups_per_day=10,
             last_followup_epoch=last_fup,
-            followup_cooldown_mins=45,
+            followup_cooldown_mins=15,
             enrich_eligible_count=enr_eligible,
             enriches_today=enriches_today,
-            max_enriches_per_day=4,
+            max_enriches_per_day=10,
             last_enrich_epoch=last_enr,
-            enrich_cooldown_mins=45,
+            enrich_cooldown_mins=15,
             one_shot_outreach_only=one_shot_only,
         )
         if action == "chat_one":
@@ -348,12 +352,12 @@ def run_idle_fill(channel: str, api_base: str = "http://127.0.0.1:8000", live: b
         sent_today=sent_today,
         daily_dm_cap=daily_cap,
         harvests_today=harvests_today,
-        max_harvests_per_day=3,
+        max_harvests_per_day=20,
         last_dm_epoch=last_dm,
         last_harvest_epoch=last_harv,
         now_epoch=now,
-        dm_cooldown_mins=35,
-        harvest_cooldown_mins=120,
+        dm_cooldown_mins=5,
+        harvest_cooldown_mins=15,
         min_queue_before_harvest=4,
     )
     if action == "chat_one":

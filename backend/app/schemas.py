@@ -170,6 +170,10 @@ class ForwarderUpdate(BaseModel):
     phone_numbers: list[str] | None = None
     fb_page_id: str | None = None
     fb_thread_id: str | None = None
+    fb_outreach_status: str | None = None
+    fb_outreach_reason: str | None = None
+    wa_status: str | None = None
+    wa_sent_number: str | None = None
     service_modes: str | None = None
     fb_verified_freight: bool | None = None
     nudge_count: int | None = None
@@ -209,6 +213,13 @@ class ForwarderOut(BaseModel):
     maps_address: str | None = None
     fb_page_id: str | None = None
     fb_thread_id: str | None = None
+    fb_outreach_status: str | None = None
+    fb_outreach_reason: str | None = None
+    fb_outreach_checked_at: datetime | None = None
+    wa_status: str | None = None
+    wa_sent_number: str | None = None
+    wa_last_checked_at: datetime | None = None
+    platform: str = "Manual"
     service_modes: str | None = None
     fb_verified_freight: bool | None = None
     nudge_count: int = 0
@@ -301,6 +312,10 @@ class SettingsOut(BaseModel):
     inbox_watcher_enabled: bool = False
     active_hours_start: int = 9
     active_hours_end: int = 20
+    wa_outreach_enabled: bool = False
+    wa_daily_limit: int = 12
+    wa_min_delay_sec: int = 90
+    wa_max_delay_sec: int = 180
     channel_mode: str = "both"
     dry_run_mode: bool
     daily_email_limit: int
@@ -333,6 +348,10 @@ class SettingsUpdate(BaseModel):
     inbox_watcher_enabled: bool | None = None
     active_hours_start: int | None = Field(default=None, ge=0, le=23)
     active_hours_end: int | None = Field(default=None, ge=0, le=23)
+    wa_outreach_enabled: bool | None = None
+    wa_daily_limit: int | None = Field(default=None, ge=1, le=60)
+    wa_min_delay_sec: int | None = Field(default=None, ge=15, le=600)
+    wa_max_delay_sec: int | None = Field(default=None, ge=30, le=900)
     dry_run_mode: bool | None = None
     daily_email_limit: int | None = None
     max_followups: int | None = None
@@ -358,6 +377,8 @@ class DashboardStatsOut(BaseModel):
     inbox_watcher_enabled: bool = False
     active_hours_start: int = 9
     active_hours_end: int = 20
+    wa_outreach_enabled: bool = False
+    wa_daily_limit: int = 12
     channel_mode: str = "both"
     dry_run_mode: bool
     avg_compliance_score: float

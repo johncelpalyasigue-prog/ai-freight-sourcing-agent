@@ -48,7 +48,7 @@ def test_excel_two_tabs_evidence_inspection_and_lcl_target():
     assert "LCL vs 7K Target" in EXPORT_COLUMNS
     assert "DDP to Baesa QC" in EXPORT_COLUMNS
     assert "Quote Evidence / Source" in EXPORT_COLUMNS
-    assert "Source Channel" in EXPORT_COLUMNS
+    assert "Platform" in EXPORT_COLUMNS
 
     q_active = SimpleNamespace(
         compliance_score=47,
@@ -119,22 +119,27 @@ def test_excel_two_tabs_evidence_inspection_and_lcl_target():
 
     raw = generate_excel_bytes([fwd_active, fwd_junk])
     wb = openpyxl.load_workbook(io.BytesIO(raw))
-    assert wb.sheetnames == ["Active Forwarder Comparison", "Contacts Ready (WA & Viber)", "Excluded or Disqualified"]
+    assert wb.sheetnames == [
+        "Executive Overview",
+        "Active Forwarder Comparison",
+        "Contacts Ready (WA & Viber)",
+        "Excluded or Disqualified",
+    ]
     ws_active = wb["Active Forwarder Comparison"]
     ws_contacts = wb["Contacts Ready (WA & Viber)"]
     ws_excl = wb["Excluded or Disqualified"]
-    assert ws_active.max_row == 2
-    assert ws_contacts.max_row == 2
-    assert ws_excl.max_row == 2
-    assert ws_active.cell(2, 1).value == "BH Logistic Philippines"
-    assert ws_excl.cell(2, 1).value == "China"
+    assert ws_active.max_row == 4
+    assert ws_contacts.max_row == 4
+    assert ws_excl.max_row == 4
+    assert ws_active.cell(4, 1).value == "BH Logistic Philippines"
+    assert ws_excl.cell(4, 1).value == "China"
     ev_col = EXPORT_COLUMNS.index("Quote Evidence / Source") + 1
-    ev_val = ws_active.cell(2, ev_col).value
+    ev_val = ws_active.cell(4, ev_col).value
     assert "rate_card.jpg" in ev_val and "PHP 400/kg" in ev_val
     insp_col = EXPORT_COLUMNS.index("Cargo Inspection") + 1
-    assert "Paid" in ws_active.cell(2, insp_col).value and "RMB 20/box" in ws_active.cell(2, insp_col).value
+    assert "Paid" in ws_active.cell(4, insp_col).value and "RMB 20/box" in ws_active.cell(4, insp_col).value
     tgt_col = EXPORT_COLUMNS.index("LCL vs 7K Target") + 1
-    assert "Negotiate" in ws_active.cell(2, tgt_col).value
+    assert "Negotiate" in ws_active.cell(4, tgt_col).value
 
 
 def test_alibaba_channel_diversity_gate():

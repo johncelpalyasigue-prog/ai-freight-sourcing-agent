@@ -77,6 +77,22 @@ def serialize_message(m: Message) -> MessageOut:
     )
 
 
+def infer_platform(website_url: str | None, source: str | None, notes: str | None = None) -> str:
+    """Infers human-readable lead platform ('Facebook' | 'Alibaba' | 'Web' | 'Manual') from URL/source."""
+    u = (website_url or "").strip().lower()
+    src = (source or "").strip().lower()
+    nt = (notes or "").strip().lower()
+    if "alibaba.com" in u or "alibaba" in src:
+        return "Alibaba"
+    if "facebook.com" in u or "fb.com" in u or "m.me/" in u or "facebook" in src:
+        return "Facebook"
+    if u.startswith("http://") or u.startswith("https://"):
+        return "Web"
+    if "fb " in nt or "facebook.com" in nt or "fb group:" in nt:
+        return "Facebook"
+    return "Manual"
+
+
 def compute_outreach_badge(f: Forwarder, outbound_count: int, total_count: int) -> str:
     """Distinguishes true bot 1-shot outreach from existing workmate chats, WA/Viber-only leads, and post-scraped leads."""
     if outbound_count > 0:
@@ -123,6 +139,13 @@ def serialize_forwarder(f: Forwarder, include_messages: bool = False) -> Forward
         maps_address=f.maps_address,
         fb_page_id=f.fb_page_id,
         fb_thread_id=f.fb_thread_id,
+        fb_outreach_status=getattr(f, "fb_outreach_status", None),
+        fb_outreach_reason=getattr(f, "fb_outreach_reason", None),
+        fb_outreach_checked_at=getattr(f, "fb_outreach_checked_at", None),
+        wa_status=getattr(f, "wa_status", None),
+        wa_sent_number=getattr(f, "wa_sent_number", None),
+        wa_last_checked_at=getattr(f, "wa_last_checked_at", None),
+        platform=infer_platform(f.website_url, f.source, f.notes),
         service_modes=f.service_modes,
         fb_verified_freight=f.fb_verified_freight,
         nudge_count=f.nudge_count or 0,

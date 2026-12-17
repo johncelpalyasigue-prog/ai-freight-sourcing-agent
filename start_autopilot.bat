@@ -88,36 +88,12 @@ start "FreightAgent PH Server" /D "%~dp0backend" cmd /k ".venv\Scripts\uvicorn.e
 timeout /t 3 /nobreak >nul
 start "" http://127.0.0.1:8000
 
-if exist "%LOCALAPPDATA%\hermes\bin" set "PATH=%LOCALAPPDATA%\hermes\bin;%PATH%"
-where hermes >nul 2>&1
-if errorlevel 1 goto :start_python_scheduler
-if exist "%LOCALAPPDATA%\hermes\profiles\freight-automation\cron\jobs.json" goto :start_hermes
-if exist "%USERPROFILE%\.hermes\profiles\freight-automation\cron\jobs.json" goto :start_hermes
-
-:start_python_scheduler
 echo [4/4] Starting built-in Python Autopilot Scheduler (scripts\cloud_scheduler.py)...
-echo Keep this window open (or minimized) for all 8 FB + Alibaba cron jobs, watchdog, and Telegram commands.
+echo Immediate scrape + minute-based FB & Alibaba outreach/reply schedule active.
+echo Keep this window open (or minimized) for all cron jobs, watchdog, and Telegram commands.
 backend\.venv\Scripts\python.exe scripts\cloud_scheduler.py --channel %CHANNEL_MODE%
 if errorlevel 1 (
     echo [ERROR] cloud_scheduler.py exited with an error.
     pause
 )
 goto :eof
-
-:start_hermes
-echo [4/4] Checking Hermes Host Autopilot Gateway (serves freight-automation + all profiles)...
-hermes gateway status 2>&1 | findstr /C:"Gateway is running" >nul
-if not errorlevel 1 goto :hermes_already_running
-echo Starting Hermes Host Autopilot Gateway...
-echo Keep this window open (or minimized) for scheduled cron runs and Telegram commands.
-hermes gateway run
-if errorlevel 1 (
-    echo [ERROR] hermes gateway exited with an error.
-    pause
-)
-goto :eof
-
-:hermes_already_running
-echo Hermes Host Autopilot Gateway is already running!
-hermes gateway list
-pause

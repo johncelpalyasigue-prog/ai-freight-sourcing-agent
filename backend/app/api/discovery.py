@@ -7,6 +7,7 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+from zoneinfo import ZoneInfo
 import httpx
 import websockets
 from fastapi import APIRouter, Body, Depends, File, Form, HTTPException, Query, Request, UploadFile
@@ -16,7 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.api.serializers import serialize_discovery_job
 from app.config import DATA_DIR, IS_FROZEN, ROOT_DIR, build_worker_cmd
 from app.database import get_db
-from app.models import DiscoveryJob
+from app.models import DiscoveryJob, Forwarder
 from app.schemas import DiscoveryJobOut, DiscoveryRunRequest
 from app.services.bootstrap import get_or_create_active_campaign, get_or_create_settings
 from app.services.discovery import (
@@ -289,41 +290,151 @@ async def trigger_sync_workmate_blocklist(
     return {"started": True, "channel": ch, "live": live}
 
 
+@router.get("/wa-status")
+async def get_whatsapp_status(db: AsyncSession = Depends(get_db)):
+    """Returns WhatsApp Web QR session state, daily send quota, and eligible lead count."""
+    settings = await get_or_create_settings(db)
+    wa_state_path = DATA_DIR / "wa_state.json"
+    wa_profile_dir = DATA_DIR / "wa_chrome_profile"
+    wa_log_path = DATA_DIR / "wa_live.log"
+    state: dict[str, Any] = {}
+    if wa_state_path.exists():
+        try:
+            state = json.loads(wa_state_path.read_text(encoding="utf-8"))
+        except Exception:
+            state = {}
+
+    today_key = datetime.now().strftime("%Y-%m-%d")
+    sent_today = int((state.get("daily_sends") or {}).get(today_key, 0))
+    daily_limit = int(getattr(settings, "wa_daily_limit", 12) or 12)
+
+    res = await db.execute(select(Forwarder))
+    fwds = list(res.scalars().all())
+    excluded = {
+        "DISQUALIFIED",
+        "DISQUALIFIED_HARD",
+        "COMPLETE_QUALIFIED",
+        "COMPLETE_FLAGGED",
+        "REQUESTING_WAREHOUSE_DETAILS",
+        "PARTIAL_QUOTE_FOLLOWUP",
+    }
+    eligible_count = 0
+    sent_total = 0
+    not_on_wa_total = 0
+    already_chatted_total = 0
+    for f in fwds:
+        ws = (getattr(f, "wa_status", None) or "").lower()
+        if ws == "sent":
+            sent_total += 1
+        elif ws == "not_on_whatsapp":
+            not_on_wa_total += 1
+        elif ws == "already_chatted":
+            already_chatted_total += 1
+        has_num = bool(
+            (f.whatsapp_number or "").strip()
+            or (getattr(f, "viber_number", None) or "").strip()
+            or (f.phone_numbers_json and f.phone_numbers_json not in ("[]", ""))
+        )
+        if has_num and (f.state or "").upper() not in excluded and not f.last_reply_at and ws not in ("sent", "not_on_whatsapp", "already_chatted"):
+            eligible_count += 1
+
+    log_tail: list[str] = []
+    if wa_log_path.exists():
+        try:
+            log_tail = wa_log_path.read_text(encoding="utf-8", errors="replace").splitlines()[-15:]
+        except Exception:
+            pass
+
+    return {
+        "wa_outreach_enabled": bool(getattr(settings, "wa_outreach_enabled", False)),
+        "wa_daily_limit": daily_limit,
+        "sent_today": sent_today,
+        "remaining_today": max(0, daily_limit - sent_today),
+        "eligible_queue": eligible_count,
+        "sent_total": sent_total,
+        "not_on_whatsapp_total": not_on_wa_total,
+        "already_chatted_total": already_chatted_total,
+        "profile_exists": wa_profile_dir.exists() and any(wa_profile_dir.iterdir()) if wa_profile_dir.exists() else False,
+        "qr_connected_at": state.get("qr_connected_at"),
+        "last_error": state.get("last_error"),
+        "log_tail": log_tail,
+    }
+
+
+@router.post("/wa-connect-qr")
+async def trigger_whatsapp_connect_qr():
+    """Launches visible Chrome on dedicated data/wa_chrome_profile for one-time WhatsApp Web QR scan."""
+    script_path = ROOT_DIR / "scripts" / "wa_chatter.py"
+    if not IS_FROZEN and not script_path.exists():
+        raise HTTPException(status_code=404, detail="scripts/wa_chatter.py not found")
+    cmd = build_worker_cmd("wa_chatter.py", "--connect-qr", "--api", _local_api_base())
+    env = {**os.environ, "NO_PROXY": "127.0.0.1,localhost"}
+    subprocess.Popen(cmd, cwd=str(ROOT_DIR), env=env)
+    return {"started": True, "mode": "connect_qr"}
+
+
+@router.post("/wa-run-batch")
+async def trigger_whatsapp_run_batch(
+    max_sends: int = Query(5, ge=1, le=30),
+    live: bool = Query(True),
+    visible: bool = Query(False),
+):
+    """Triggers a manual WhatsApp Web One-Shot Air+LCL batch."""
+    script_path = ROOT_DIR / "scripts" / "wa_chatter.py"
+    if not IS_FROZEN and not script_path.exists():
+        raise HTTPException(status_code=404, detail="scripts/wa_chatter.py not found")
+    cmd = build_worker_cmd(
+        "wa_chatter.py",
+        "--api",
+        _local_api_base(),
+        "--manual",
+        "--max-sends",
+        str(max_sends),
+    )
+    if live:
+        cmd.append("--live")
+    if visible:
+        cmd.append("--visible")
+    env = {**os.environ, "NO_PROXY": "127.0.0.1,localhost"}
+    subprocess.Popen(cmd, cwd=str(ROOT_DIR), env=env)
+    return {"started": True, "max_sends": max_sends, "live": live, "visible": visible}
+
+
 _HERMES_JOB_META: dict[str, dict[str, str]] = {
     "freight-morning-harvest": {
         "label": "FB Harvester (Maghanap ng Bagong Leads)",
         "channel": "facebook",
-        "cadence": "9:00 AM & 2:00 PM (Airfreight + LCL)",
+        "cadence": "Runs immediately on start + every 20 mins (Air + LCL)",
     },
     "freight-fb-autochat": {
         "label": "FB Auto-Chat (Mag-message ng Bagong Leads)",
         "channel": "facebook",
-        "cadence": "11:00 AM & 3:00 PM (+ human jitter)",
+        "cadence": "Every 10 mins (max 3/run, no warmup)",
     },
     "freight-messenger-watcher": {
-        "label": "FB Messenger Watcher + Auto Idle-Fill",
+        "label": "FB Messenger Watcher (Auto-Reply + Idle Chat)",
         "channel": "facebook",
-        "cadence": "Every 5 mins (replies first → else 1 DM / 35m or search / 2h)",
-    },
-    "freight-fb-organic": {
-        "label": "FB Organic Browse (Home Feed & Reels)",
-        "channel": "facebook",
-        "cadence": "10:15 AM, 1:15 PM & 4:15 PM (+ jitter)",
+        "cadence": "Every 3 mins (checks & replies immediately)",
     },
     "freight-alibaba-harvest": {
         "label": "Alibaba Harvester (Maghanap ng Bagong Suppliers)",
         "channel": "alibaba",
-        "cadence": "9:33 AM & 2:33 PM (Airfreight + LCL)",
+        "cadence": "Runs immediately on start + every 20 mins (Air + LCL)",
     },
     "freight-alibaba-autochat": {
         "label": "Alibaba Auto-Chat (Profile Read + Mag-message)",
         "channel": "alibaba",
-        "cadence": "10:33 AM, 1:33 PM & 4:33 PM (max 2/run, 6/day)",
+        "cadence": "Every 10 mins (max 3/run, no warmup)",
     },
     "freight-alibaba-watcher": {
-        "label": "Alibaba Inbox Watcher + Auto Idle-Fill",
+        "label": "Alibaba Inbox Watcher (Auto-Reply + Idle Chat)",
         "channel": "alibaba",
-        "cadence": "Every 5 mins + jitter (replies first → else 1 DM / 25m or search / 90m)",
+        "cadence": "Every 3 mins (checks & replies immediately)",
+    },
+    "freight-whatsapp-autochat": {
+        "label": "WhatsApp Web 1-Shot Outreach (Air+LCL)",
+        "channel": "whatsapp",
+        "cadence": "Every 20 mins (when WA enabled)",
     },
     "freight-daily-learning": {
         "label": "Daily 6 PM Excel Report + AI Self-Training",
@@ -340,26 +451,29 @@ _HERMES_JOB_META: dict[str, dict[str, str]] = {
 
 @router.get("/hermes-schedule")
 async def get_hermes_schedule():
-    """Reads live Hermes cron jobs.json (Windows/local) or cloud_schedule.json (Railway) for Live Browser Next Moves."""
+    """Reads the freshest active schedule (data/cloud_schedule.json or Hermes cron/jobs.json) in Asia/Manila (PHT)."""
+    pht = ZoneInfo("Asia/Manila")
+    candidates: list[Path] = [DATA_DIR / "cloud_schedule.json"]
     hermes_home = os.environ.get("HERMES_HOME")
-    candidates: list[Path] = []
     if hermes_home:
         candidates.append(Path(hermes_home) / "profiles" / "freight-automation" / "cron" / "jobs.json")
     local_app = os.environ.get("LOCALAPPDATA")
     if local_app:
         candidates.append(Path(local_app) / "hermes" / "profiles" / "freight-automation" / "cron" / "jobs.json")
     candidates.append(Path.home() / ".hermes" / "profiles" / "freight-automation" / "cron" / "jobs.json")
-    candidates.append(DATA_DIR / "cloud_schedule.json")
-    jobs_path = next((p for p in candidates if p.exists()), None)
+
+    existing_paths = [p for p in candidates if p.exists()]
+    # Always prefer the most recently modified schedule file so stale Hermes jobs.json never shadows live cloud_schedule.json
+    jobs_path = max(existing_paths, key=lambda p: p.stat().st_mtime) if existing_paths else None
     if not jobs_path:
-        return {"jobs": [], "updated_at": datetime.now(timezone.utc).isoformat()}
+        return {"jobs": [], "updated_at": datetime.now(pht).isoformat()}
 
     try:
         raw = json.loads(jobs_path.read_text(encoding="utf-8"))
     except Exception:
-        return {"jobs": [], "updated_at": datetime.now(timezone.utc).isoformat()}
+        return {"jobs": [], "updated_at": datetime.now(pht).isoformat()}
 
-    now = datetime.now().astimezone()
+    now = datetime.now(pht)
     out: list[dict[str, Any]] = []
     for j in raw.get("jobs") or []:
         name = j.get("name") or ""
@@ -373,10 +487,11 @@ async def get_hermes_schedule():
         next_display = "—"
         if next_iso:
             try:
-                ndt = datetime.fromisoformat(next_iso)
+                ndt = datetime.fromisoformat(str(next_iso).replace("Z", "+00:00"))
+                ndt = ndt.replace(tzinfo=pht) if ndt.tzinfo is None else ndt.astimezone(pht)
                 delta_s = int((ndt - now).total_seconds())
                 mins_until = max(0, (delta_s + 30) // 60)
-                next_display = ndt.strftime("%I:%M %p").lstrip("0")
+                next_display = f"{ndt.strftime('%I:%M %p').lstrip('0')} PHT"
                 if ndt.date() != now.date():
                     next_display = f"{ndt.strftime('%b %d')} {next_display}"
             except Exception:
@@ -384,8 +499,9 @@ async def get_hermes_schedule():
         last_display = "—"
         if last_iso:
             try:
-                ldt = datetime.fromisoformat(last_iso)
-                last_display = ldt.strftime("%I:%M %p").lstrip("0")
+                ldt = datetime.fromisoformat(str(last_iso).replace("Z", "+00:00"))
+                ldt = ldt.replace(tzinfo=pht) if ldt.tzinfo is None else ldt.astimezone(pht)
+                last_display = f"{ldt.strftime('%I:%M %p').lstrip('0')} PHT"
             except Exception:
                 last_display = str(last_iso)[:16]
 

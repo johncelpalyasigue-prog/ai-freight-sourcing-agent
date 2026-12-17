@@ -43,6 +43,7 @@ from app.services.learning_engine import (  # noqa: E402
     refresh_playbook_auto_block,
 )
 from fb_safety import is_automation_paused, send_telegram_alert  # noqa: E402
+from flight_recorder import append_obsidian_flight_digest  # noqa: E402
 
 LIVE_LOG = ROOT / "data" / "fb_harvester_live.log"
 API_BASE = os.environ.get("FREIGHT_API_BASE", "http://127.0.0.1:8000").rstrip("/")
@@ -276,6 +277,10 @@ def main() -> int:
         return 0
 
     roi = compute_roi_metrics(DEFAULT_DB)
+    try:
+        append_obsidian_flight_digest()
+    except Exception:
+        pass
     inbound, issues = _fetch_today_activity(DEFAULT_DB)
     existing_rules = load_active_learned_rules(DEFAULT_PLAYBOOK)
 

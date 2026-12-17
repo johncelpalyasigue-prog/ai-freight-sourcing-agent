@@ -16,8 +16,9 @@ import httpx
 from playwright.sync_api import sync_playwright
 from fb_contacts import parse_contacts_from_text_and_links
 from fb_lock import current_lock_owner, fb_browser_lock
-from fb_human import NON_FREIGHT_RED_FLAGS, detect_service_modes, human_return_home, human_scroll
+from fb_human import NON_FREIGHT_RED_FLAGS, detect_air_lcl_modes, human_return_home, human_scroll
 from fb_safety import is_automation_paused, is_irrelevant_fb_page, send_telegram_alert
+from flight_recorder import record_flight_event, reset_channel_streak
 
 from runtime_paths import APP_ROOT, DATA_DIR
 
@@ -54,12 +55,52 @@ CN_PHONE_RE = re.compile(r"\+?86[\s\-]?1\d{2}[\s\-]?\d{4}[\s\-]?\d{4}")
 WECHAT_RE = re.compile(r"(?:wechat|wx|vx|微信)[:：\s]*([A-Za-z0-9_\-]{4,30})", re.IGNORECASE)
 
 FREIGHT_KEYWORDS = (
-    "cbm", "lcl", "fcl", "airfreight", "air freight", "air cargo", "sea cargo", "logistics",
-    "logistical", "supply chain", "consolidator", "php/cbm", "php/kg",
-    "ddp", "door to door", "door-to-door", "forwarder", "freight", "guangzhou",
-    "yiwu", "shenzhen", "manila", "china to ph", "china to philippines", "20ft", "40ft", "40hq",
+    "cbm", "lcl", "airfreight", "air freight", "air cargo", "air express", "sea cargo", "sea freight",
+    "logistics", "logistical", "supply chain", "consolidator", "consolidation", "php/cbm", "php/kg",
+    "ddp", "door to door", "door-to-door", "forwarder", "forwarding", "freight", "guangzhou",
+    "yiwu", "shenzhen", "manila", "china to ph", "china to philippines",
     "双清", "海运", "空运", "货代", "菲律宾", "散货", "国际", "供应链", "专线", "门到门", "清关", "披索", "立方",
 )
+
+PAGE_NAME_FREIGHT_COMPOUNDS = (
+    "cargo", "freight", "logistic", "forward", "shipping", "supply chain", "consolidat",
+    "airfreight", "air freight", "air cargo", "air express", "sea freight", "sea cargo",
+    "ddp", "cbm", "lcl", "express", "import", "货代", "物流", "空运", "海运", "专线", "供应链",
+)
+
+
+def is_valid_fb_freight_page_name(name: str, url: str = "") -> bool:
+    """Strict freight-page name gate (prevents loose 'air' substring matching Duty Free / Airport stores)."""
+    clean = (name or "").strip()
+    if len(clean) < 4 or len(clean) > 110:
+        return False
+    low = clean.lower()
+    if any(bad in low for bad in NON_FREIGHT_RED_FLAGS):
+        return False
+    if is_blocked_group(clean, url) or is_irrelevant_fb_page(clean, url, ""):
+        return False
+    return any(tok in low for tok in PAGE_NAME_FREIGHT_COMPOUNDS)
+
+
+def build_fb_search_posts_url(query: str) -> str:
+    qs = str(httpx.QueryParams({"q": query}))
+    return f"https://www.facebook.com/search/posts/?{qs}"
+
+
+def build_fb_ad_library_url(query: str) -> str:
+    qs = str(
+        httpx.QueryParams(
+            {
+                "active_status": "active",
+                "ad_type": "all",
+                "country": "PH",
+                "media_type": "all",
+                "search_type": "keyword_unordered",
+                "q": query,
+            }
+        )
+    )
+    return f"https://www.facebook.com/ads/library/?{qs}"
 
 CHECKPOINT_SIGNALS = (
     "checkpoint", "temporarily blocked", "account locked", "confirm your identity",
@@ -112,7 +153,7 @@ def extract_post_contacts(text: str) -> dict[str, Any]:
     parsed = parse_contacts_from_text_and_links(text)
     phones = list(parsed.get("phone_numbers") or [])
     has_rate_signal = bool(
-        re.search(r"(?:php|₱|usd|\$|rmb|¥)\s*\d|\d+\s*(?:/kg|per\s*kg|/cbm|per\s*cbm|20ft|40ft|40hq)", text, re.I)
+        re.search(r"(?:php|₱|usd|\$|rmb|¥)\s*\d|\d+\s*(?:/kg|per\s*kg|/cbm|per\s*cbm)", text, re.I)
     )
     return {
         "email": parsed.get("primary_email"),
@@ -166,6 +207,9 @@ def is_blocked_group(name: str, url: str) -> bool:
         "nigeria", "usa fba", "china-europe", "hiring", "job", "2791626787824586",
         "929215409781692", "1437558978390585", "336503634962733", "425776702251619",
         "615800522819921", "676927098006732",
+        "travel guide", "travel for dummies", "filipinos in china", "expat",
+        "sewing machine", "duty free", "duty-free", "airport", "visa", "hotel",
+        "airline", "restaurant", "real estate", "boutique", "ferragamo", "菲拉格慕", "免税", "出发大厅",
     ] + _load_playbook_blocked_terms()
     return any(t in blob for t in blocked_terms)
 
@@ -290,7 +334,7 @@ def run_harvester(
     # Load existing forwarder names/emails/phones for dedupe
     known_keys: set[str] = set(state.get("known_keys") or [])
     try:
-        existing = client.get("/api/forwarders").json()
+        existing = client.get("/api/forwarders?limit=1000").json()
         for f in existing:
             if f.get("company_name"):
                 known_keys.add(f["company_name"].strip().lower())
@@ -363,8 +407,8 @@ def run_harvester(
             except Exception as exc:
                 errors.append(f"Search '{q}': {exc}")
 
-        # Direct Facebook Pages search (capped at 50% of max_leads so verified FB Groups ALWAYS get slots!)
-        page_lead_cap = max(1, max_leads // 2)
+        # Source #1: Direct Facebook Business Pages Search (capped at 35% of max_leads so Groups/Posts/Ads all get slots!)
+        page_lead_cap = max(1, int(max_leads * 0.35))
         if not checkpoint_hit and len(saved_leads) < page_lead_cap:
             for q in queries[:2]:
                 if len(saved_leads) >= page_lead_cap:
@@ -384,6 +428,7 @@ def run_harvester(
                       const seen = new Set();
                       const main = document.querySelector('div[role="main"]') || document;
                       const bad = ['/search/', '/groups/', '/posts/', '/photo', '/hashtag/', '/watch/', '/login', '/help/', '/messages/', '/marketplace/'];
+                      const compounds = ['cargo', 'freight', 'logistic', 'forward', 'shipping', 'supply chain', 'consolidat', 'airfreight', 'air freight', 'air cargo', 'air express', 'sea freight', 'sea cargo', 'ddp', 'cbm', 'lcl', 'express', 'import', '货代', '物流', '空运', '海运', '专线', '供应链'];
                       for (const a of main.querySelectorAll('a[href]')) {
                         const raw = a.href || '';
                         if (raw.indexOf('facebook.com/') === -1) continue;
@@ -393,7 +438,7 @@ def run_harvester(
                         const name = (a.innerText || '').trim().split('\\n')[0];
                         if (name.length < 4 || name.length > 100) continue;
                         const low = name.toLowerCase();
-                        if (low.indexOf('cargo') === -1 && low.indexOf('freight') === -1 && low.indexOf('logistic') === -1 && low.indexOf('forward') === -1 && low.indexOf('shipping') === -1 && low.indexOf('air') === -1 && low.indexOf('import') === -1) continue;
+                        if (!compounds.some(c => low.indexOf(c) !== -1)) continue;
                         seen.add(href);
                         out.push({ name, url: href });
                       }
@@ -409,14 +454,10 @@ def run_harvester(
                         purl_norm = purl.lower().split("&")[0] if "profile.php?id=" in purl.lower() else purl.lower().split("?")[0].rstrip("/")
                         if pname.lower() in known_keys or purl.lower() in known_keys or purl_norm in known_keys or (pid_key and pid_key in known_keys):
                             continue
-                        if (
-                            any(bad in pname.lower() for bad in NON_FREIGHT_RED_FLAGS)
-                            or is_blocked_group(pname, purl)
-                            or is_irrelevant_fb_page(pname, purl, "")
-                        ):
+                        if not is_valid_fb_freight_page_name(pname, purl):
                             log_live(f"  [SKIP IRRELEVANT PAGE] {pname} ({purl})")
                             continue
-                        modes = detect_service_modes(f"{pname} {q}") or "air"
+                        modes = detect_air_lcl_modes(f"{pname} {q}") or "air"
                         payload = {
                             "company_name": pname[:200],
                             "website_url": purl,
@@ -431,6 +472,9 @@ def run_harvester(
                                 fid = resp.json()["id"]
                                 known_keys.add(pname.lower())
                                 known_keys.add(purl.lower())
+                                known_keys.add(purl_norm)
+                                if pid_key:
+                                    known_keys.add(pid_key)
                                 state["known_keys"] = sorted(known_keys)
                                 save_state(state)
                                 log_live(f"  [SAVED FB PAGE #{fid}] {pname} | url={purl} | modes={modes}")
@@ -439,6 +483,163 @@ def run_harvester(
                             errors.append(f"Save FB page {pname}: {exc}")
                 except Exception as exc:
                     errors.append(f"FB Page search '{q}': {exc}")
+
+        # Source #2: Facebook Search Posts (live Air/LCL rate-card posts with WA/Viber/PHP-CBM!)
+        posts_lead_cap = max(page_lead_cap + 1, int(max_leads * 0.60))
+        if not checkpoint_hit and len(saved_leads) < posts_lead_cap:
+            for q in queries[:2]:
+                if len(saved_leads) >= posts_lead_cap:
+                    break
+                sp_url = build_fb_search_posts_url(q)
+                log_live(f"Searching FB Posts (live rate cards, cap {posts_lead_cap}/{max_leads}) for: {q}")
+                try:
+                    page.goto(sp_url, wait_until="domcontentloaded", timeout=40000)
+                    page.wait_for_timeout(3200)
+                    if detect_checkpoint(page):
+                        checkpoint_hit = True
+                        break
+                    post_blocks = extract_posts_from_page(page, sp_url, max_scrolls=3)
+                    log_live(f"  Extracted {len(post_blocks)} FB Search Post blocks for '{q}'")
+                    for post in post_blocks:
+                        if len(saved_leads) >= posts_lead_cap:
+                            break
+                        text = post.get("text") or ""
+                        if not is_freight_post(text):
+                            continue
+                        author = (post.get("author") or "").strip()
+                        bad_authors = ("facebook", "anonymous participant", "active", "you sent", "messenger", "chats", "sponsored")
+                        if not author or any(b in author.lower() for b in bad_authors) or is_irrelevant_fb_page(author, post.get("author_url") or "", text[:250]):
+                            continue
+                        contacts = extract_post_contacts(text)
+                        author_url = (post.get("author_url") or "").strip()
+                        post_url = (post.get("post_url") or "").strip()
+                        best_url = author_url if (author_url and "/groups/" not in author_url.lower()) else (post_url or author_url)
+                        if not best_url:
+                            continue
+                        pm = re.search(r"profile\.php\?id=(\d+)", best_url)
+                        fb_page_id = pm.group(1) if pm else None
+                        norm_b = best_url.lower().split("&")[0] if "profile.php?id=" in best_url.lower() else best_url.lower().split("?")[0].rstrip("/")
+                        dedupe_tokens = [author.lower(), norm_b]
+                        for k_c in ("email", "whatsapp", "viber"):
+                            if contacts.get(k_c):
+                                dedupe_tokens.append(contacts[k_c])
+                        if fb_page_id:
+                            dedupe_tokens.append(f"fb_id:{fb_page_id}")
+                        if any(tok in known_keys for tok in dedupe_tokens):
+                            continue
+                        modes = detect_air_lcl_modes(f"{author} {text} {q}") or "air,lcl"
+                        payload = {
+                            "company_name": author[:200],
+                            "website_url": best_url,
+                            "primary_email": contacts["email"],
+                            "whatsapp_number": contacts["whatsapp"],
+                            "viber_number": contacts.get("viber"),
+                            "wechat_id": contacts["wechat"],
+                            "phone_numbers": contacts.get("phones") or [],
+                            "fb_page_id": fb_page_id,
+                            "service_modes": modes,
+                            "notes": f"FB Search Posts: '{q}' | Modes: {modes} | Snippet: {text[:220]}",
+                            "queue_outreach": False,
+                        }
+                        try:
+                            resp = client.post("/api/forwarders", json=payload)
+                            if resp.status_code == 200:
+                                fid = resp.json()["id"]
+                                for tok in dedupe_tokens:
+                                    known_keys.add(tok)
+                                state["known_keys"] = sorted(known_keys)
+                                save_state(state)
+                                log_live(f"  [SAVED FB POST #{fid}] {author} | WA={contacts['whatsapp']} | Viber={contacts.get('viber')} | modes={modes}")
+                                if contacts["has_rate_signal"]:
+                                    try:
+                                        client.post(
+                                            f"/api/forwarders/{fid}/paste-reply",
+                                            data={"channel": "facebook", "reply_text": text[:3500], "auto_respond": "false"},
+                                            timeout=45.0,
+                                        )
+                                    except Exception:
+                                        pass
+                                saved_leads.append({"id": fid, "company_name": author, "post_url": post_url or best_url, "whatsapp": contacts["whatsapp"], "email": contacts["email"], "group": f"FB Search Posts: {q}"})
+                        except Exception as exc:
+                            errors.append(f"Save FB Search Post {author}: {exc}")
+                except Exception as exc:
+                    errors.append(f"FB Search Posts '{q}': {exc}")
+
+        # Source #3: Facebook Ad Library (active PH-targeted China->PH paying forwarders!)
+        ads_lead_cap = max(posts_lead_cap + 1, int(max_leads * 0.80))
+        if not checkpoint_hit and len(saved_leads) < ads_lead_cap:
+            ad_query = queries[0] if queries else "China to Philippines cargo DDP"
+            ad_url = build_fb_ad_library_url(ad_query)
+            log_live(f"Searching FB Ad Library (active PH forwarder ads, cap {ads_lead_cap}/{max_leads}) for: {ad_query}")
+            try:
+                page.goto(ad_url, wait_until="domcontentloaded", timeout=40000)
+                page.wait_for_timeout(3500)
+                if detect_checkpoint(page):
+                    checkpoint_hit = True
+                else:
+                    human_scroll(page, steps=2)
+                    found_ads = page.evaluate("""() => {
+                      const out = [];
+                      const seen = new Set();
+                      const bad = ['/ads/library', '/help/', '/privacy', '/policies', '/login', '/legal', '/business/'];
+                      for (const a of document.querySelectorAll('a[href*="facebook.com/"]')) {
+                        const raw = a.href || '';
+                        if (bad.some(b => raw.indexOf(b) !== -1)) continue;
+                        let href = raw.indexOf('profile.php') !== -1 ? (raw.indexOf('&') !== -1 ? raw.slice(0, raw.indexOf('&')) : raw) : raw.split('?')[0];
+                        if (href === 'https://www.facebook.com/' || seen.has(href)) continue;
+                        const name = (a.innerText || '').trim().split('\\n')[0];
+                        if (name.length < 4 || name.length > 90) continue;
+                        const card = a.closest('div[class]') ? a.parentElement.parentElement.parentElement : null;
+                        const snippet = card ? (card.innerText || '').slice(0, 500) : '';
+                        seen.add(href);
+                        out.push({ name, url: href, snippet });
+                      }
+                      return out.slice(0, 10);
+                    }""") or []
+                    for ad in found_ads:
+                        if len(saved_leads) >= ads_lead_cap:
+                            break
+                        pname = (ad.get("name") or "").strip()
+                        purl = (ad.get("url") or "").strip()
+                        snip = (ad.get("snippet") or "").strip()
+                        if not is_valid_fb_freight_page_name(pname, purl):
+                            continue
+                        pid_m = re.search(r"profile\.php\?id=(\d+)", purl)
+                        pid_key = f"fb_id:{pid_m.group(1)}" if pid_m else ""
+                        purl_norm = purl.lower().split("&")[0] if "profile.php?id=" in purl.lower() else purl.lower().split("?")[0].rstrip("/")
+                        if pname.lower() in known_keys or purl_norm in known_keys or (pid_key and pid_key in known_keys):
+                            continue
+                        contacts = extract_post_contacts(snip)
+                        modes = detect_air_lcl_modes(f"{pname} {snip} {ad_query}") or "air,lcl"
+                        payload = {
+                            "company_name": pname[:200],
+                            "website_url": purl,
+                            "primary_email": contacts["email"],
+                            "whatsapp_number": contacts["whatsapp"],
+                            "viber_number": contacts.get("viber"),
+                            "wechat_id": contacts["wechat"],
+                            "phone_numbers": contacts.get("phones") or [],
+                            "fb_page_id": pid_m.group(1) if pid_m else None,
+                            "service_modes": modes,
+                            "notes": f"FB Ad Library (Active PH Ad): '{ad_query}' | Modes: {modes} | Snippet: {snip[:180]}",
+                            "queue_outreach": False,
+                        }
+                        try:
+                            resp = client.post("/api/forwarders", json=payload)
+                            if resp.status_code == 200:
+                                fid = resp.json()["id"]
+                                known_keys.add(pname.lower())
+                                known_keys.add(purl_norm)
+                                if pid_key:
+                                    known_keys.add(pid_key)
+                                state["known_keys"] = sorted(known_keys)
+                                save_state(state)
+                                log_live(f"  [SAVED FB AD LEAD #{fid}] {pname} | url={purl} | modes={modes}")
+                                saved_leads.append({"id": fid, "company_name": pname, "post_url": purl, "whatsapp": contacts["whatsapp"], "email": contacts["email"], "group": f"FB Ad Library: {ad_query}"})
+                        except Exception as exc:
+                            errors.append(f"Save FB Ad lead {pname}: {exc}")
+            except Exception as exc:
+                errors.append(f"FB Ad Library '{ad_query}': {exc}")
 
         if not checkpoint_hit:
             for grp in target_groups:
@@ -490,7 +691,7 @@ def run_harvester(
                             if (author_url and "/groups/" not in author_url.lower())
                             else (post_url or author_url or grp["url"])
                         )
-                        modes = detect_service_modes(f"{author} {text}")
+                        modes = detect_air_lcl_modes(f"{author} {text}")
                         pm = re.search(r"profile\.php\?id=(\d+)", best_url)
                         fb_page_id = pm.group(1) if pm else None
                         if fb_page_id:
@@ -560,7 +761,18 @@ def run_harvester(
                 except Exception as exc:
                     errors.append(f"Group {grp['url']}: {exc}")
 
-        if not checkpoint_hit:
+        if checkpoint_hit:
+            record_flight_event(
+                channel="facebook",
+                job="fb_group_harvester",
+                event="checkpoint",
+                detail="FB Group Harvester hit a checkpoint/login wall",
+                page=page,
+                url=page.url,
+                api_base=api_base,
+            )
+        else:
+            reset_channel_streak("facebook")
             human_return_home(page, scroll_once=True)
 
     if checkpoint_hit:

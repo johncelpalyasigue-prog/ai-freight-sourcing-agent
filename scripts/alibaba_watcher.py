@@ -33,6 +33,7 @@ from alibaba_human import (
     send_alibaba_composer_message,
 )
 from alibaba_lock import alibaba_browser_lock, current_alibaba_lock_owner
+from fb_contacts import parse_contacts_from_text_and_links
 from fb_human import human_idle, human_type
 from fb_safety import (
     detect_needs_human_escalation,
@@ -43,6 +44,7 @@ from fb_safety import (
     send_telegram_alert,
     validate_outbound_reply,
 )
+from flight_recorder import record_flight_event, reset_channel_streak
 
 from runtime_paths import APP_ROOT, DATA_DIR
 
@@ -202,26 +204,34 @@ def is_inbound_alibaba_freight_lead(company_name: str, full_text: str) -> bool:
     return any(k in blob for k in freight_proof)
 
 
-def extract_contacts_from_text(text: str) -> dict[str, str]:
-    """Extracts email, WhatsApp/phone, and WeChat ID from supplier chat text."""
-    found: dict[str, str] = {}
+def extract_contacts_from_text(text: str) -> dict[str, Any]:
+    """Extracts email, E.164 WhatsApp, Viber, Phone, and WeChat ID from supplier chat text."""
+    found: dict[str, Any] = {}
     if not text:
         return found
-    em = _EMAIL_RE.search(text)
-    if em:
-        cand = em.group(0).strip()
-        if not any(bad in cand.lower() for bad in ("alibaba.com", "example.com", "noreply")):
-            found["primary_email"] = cand
-    wa = _WA_RE.search(text)
-    if wa:
-        num = re.sub(r"[\s\-]+", "", wa.group(1).strip())
-        if len(re.sub(r"\D", "", num)) >= 8:
-            found["whatsapp_number"] = num
-    wc = _WECHAT_RE.search(text)
-    if wc:
-        wid = wc.group(1).strip()
-        if wid.lower() not in ("chat", "wechat", "available", "yes", "number"):
-            found["wechat_id"] = wid
+    parsed = parse_contacts_from_text_and_links(text, [])
+    for k in ("primary_email", "whatsapp_number", "viber_number", "wechat_id", "phone_numbers"):
+        if parsed.get(k):
+            found[k] = parsed[k]
+    # Fallback regexes for non-standard formatting
+    if "primary_email" not in found:
+        em = _EMAIL_RE.search(text)
+        if em:
+            cand = em.group(0).strip()
+            if not any(bad in cand.lower() for bad in ("alibaba.com", "example.com", "noreply")):
+                found["primary_email"] = cand
+    if "whatsapp_number" not in found:
+        wa = _WA_RE.search(text)
+        if wa:
+            num = re.sub(r"[\s\-]+", "", wa.group(1).strip())
+            if len(re.sub(r"\D", "", num)) >= 8:
+                found["whatsapp_number"] = num
+    if "wechat_id" not in found:
+        wc = _WECHAT_RE.search(text)
+        if wc:
+            wid = wc.group(1).strip()
+            if wid.lower() not in ("chat", "wechat", "available", "yes", "number"):
+                found["wechat_id"] = wid
     return found
 
 
@@ -229,9 +239,12 @@ def _sync_extracted_contacts(client: httpx.Client, fwd: dict[str, Any], inbound:
     contacts = extract_contacts_from_text(inbound)
     if not contacts:
         return
-    patch_payload: dict[str, str] = {}
+    patch_payload: dict[str, Any] = {}
     for field_name, val in contacts.items():
-        if not (fwd.get(field_name) or "").strip():
+        if field_name == "phone_numbers":
+            if val:
+                patch_payload[field_name] = val
+        elif not (fwd.get(field_name) or "").strip():
             patch_payload[field_name] = val
     if not patch_payload:
         return
@@ -376,7 +389,7 @@ def run_watcher(cdp_url: str, api_base: str, max_replies: int, live: bool) -> di
     client = httpx.Client(base_url=api_base, timeout=60.0, trust_env=False)
     fwds = [
         f
-        for f in client.get("/api/forwarders?limit=300").json()
+        for f in client.get("/api/forwarders?limit=1000").json()
         if (f.get("source") or "").startswith("alibaba") or "alibaba.com" in (f.get("website_url") or "").lower()
     ]
     fwd_by_id = {f["id"]: f for f in fwds}
@@ -386,6 +399,7 @@ def run_watcher(cdp_url: str, api_base: str, max_replies: int, live: bool) -> di
     processed = 0
     sent = 0
     gate_hit = False
+    scan_stats = {"unread": 0, "total": 0, "matched": 0, "skipped_unmatched": 0, "already_answered": 0, "held_critic": 0}
 
     with sync_playwright() as p:
         browser = connect_over_cdp_with_recovery(
@@ -453,6 +467,8 @@ def run_watcher(cdp_url: str, api_base: str, max_replies: int, live: bool) -> di
             if unread_items:
                 log_live(f"Found {len(unread_items)} UNREAD Alibaba conversations first.")
             conv_items = merge_alibaba_conversations(unread_items, all_items)
+            scan_stats["unread"] = len(unread_items)
+            scan_stats["total"] = len(conv_items)
             log_live(f"Found {len(conv_items)} Alibaba conversations to inspect.")
 
             for item in conv_items:
@@ -512,7 +528,9 @@ def run_watcher(cdp_url: str, api_base: str, max_replies: int, live: bool) -> di
                             log_live(f"  Auto-capture error for {cand_cname}: {exc}")
 
                 if not matched or matched["id"] in set(state["needs_human"]):
+                    scan_stats["skipped_unmatched"] += 1
                     continue
+                scan_stats["matched"] += 1
 
                 fid = matched["id"]
                 cname = matched["company_name"]
@@ -600,7 +618,9 @@ def run_watcher(cdp_url: str, api_base: str, max_replies: int, live: bool) -> di
                       bodyLines = [];
                     }
                     let text = bodyLines.join(' ').trim();
-                    if (!text && isLeft && hasEmojiImg && !hasLargeMedia) {
+                    if (!text && isLeft && hasLargeMedia) {
+                      text = '[Rate card image/file attached]';
+                    } else if (!text && isLeft && hasEmojiImg && !hasLargeMedia) {
                       text = '😊';
                     }
                     if (!text) continue;
@@ -621,6 +641,7 @@ def run_watcher(cdp_url: str, api_base: str, max_replies: int, live: bool) -> di
                 # Check for unseen rate-card image/PDF attachment even if text was short
                 att = _download_latest_rate_attachment(ctx, extracted.get("media") or [], seen_hashes)
                 if extracted.get("last_is_ours") and not att:
+                    scan_stats["already_answered"] += 1
                     continue
 
                 burst = []
@@ -662,6 +683,7 @@ def run_watcher(cdp_url: str, api_base: str, max_replies: int, live: bool) -> di
                 sig = f"ali:{len(inbound)}:{inbound[-120:]}:{att_tag}"
                 hash_key = f"{fid}:{cid}" if cid else str(fid)
                 if state["last_hash"].get(hash_key) == sig:
+                    scan_stats["already_answered"] += 1
                     continue
 
                 # Auto-save WhatsApp / WeChat / Email if supplier dropped contact details in chat
@@ -751,6 +773,45 @@ def run_watcher(cdp_url: str, api_base: str, max_replies: int, live: bool) -> di
 
                 if not reply_msg:
                     continue
+
+                # 2nd-Pass Pre-Send AI Critic (verifies factual accuracy, natural human tone, zero hallucination)
+                try:
+                    cr_resp = client.post(
+                        f"/api/forwarders/{fid}/review-draft",
+                        json={"draft": reply_msg, "inbound": inbound[:500], "channel": "alibaba"},
+                        timeout=30.0,
+                    )
+                    if cr_resp.status_code == 200:
+                        cr_data = cr_resp.json()
+                        if cr_data.get("passed"):
+                            if cr_data.get("rewritten") and cr_data.get("text"):
+                                log_live(f"  [CRITIC REWROTE] {cname}: fixed {cr_data.get('issues')} cleanly.")
+                                reply_msg = str(cr_data["text"]).strip()
+                        else:
+                            issues_str = ", ".join(cr_data.get("issues") or ["critic_rejected"])
+                            log_live(f"[CRITIC HOLD] {cname}: held reply for human review ({issues_str})")
+                            scan_stats["held_critic"] += 1
+                            state["needs_human"].append(fid)
+                            save_state(state)
+                            record_flight_event(
+                                channel="alibaba",
+                                job="alibaba_watcher",
+                                event="critic_hold",
+                                detail=f"Critic held draft ({issues_str}): {reply_msg[:180]}",
+                                page=page,
+                                forwarder_id=fid,
+                                company_name=cname,
+                                api_base=api_base,
+                            )
+                            send_telegram_alert(
+                                api_base,
+                                f"⏸️ Critic Auto-Hold (Alibaba) — {cname}",
+                                f"Supplier: \"{inbound[:200]}\"\nDraft held ({issues_str}): \"{reply_msg[:200]}\"\nPakireply manually sa Alibaba chat.",
+                            )
+                            continue
+                except Exception:
+                    pass
+
                 ok_out, out_reason = validate_outbound_reply(reply_msg, cname, inbound)
                 if not ok_out:
                     log_live(f"[BLOCKED_BY_SANITY_GATE] {cname}: {out_reason}")
@@ -770,12 +831,33 @@ def run_watcher(cdp_url: str, api_base: str, max_replies: int, live: bool) -> di
                 box = find_visible_locator(page, ALIBABA_COMPOSER_SELECTORS)
                 if box is None:
                     log_live(f"[FAILED REPLY SEND] {cname}: Alibaba reply box not visible.")
+                    record_flight_event(
+                        channel="alibaba",
+                        job="alibaba_watcher",
+                        event="reply_box_missing",
+                        detail="Alibaba reply box not visible in Message Center",
+                        page=page,
+                        forwarder_id=fid,
+                        company_name=cname,
+                        api_base=api_base,
+                    )
                     continue
                 if not send_alibaba_composer_message(page, page, box, reply_msg, human_type, log_fn=log_live):
                     log_live(f"[FAILED REPLY SEND] {cname}: Send button/delivery not confirmed — skipping sent mark.")
+                    record_flight_event(
+                        channel="alibaba",
+                        job="alibaba_watcher",
+                        event="reply_send_unconfirmed",
+                        detail="Send button/delivery not confirmed in Message Center",
+                        page=page,
+                        forwarder_id=fid,
+                        company_name=cname,
+                        api_base=api_base,
+                    )
                     continue
 
                 sent += 1
+                reset_channel_streak("alibaba")
                 state["reply_counts"][str(fid)] = turns + 1
                 if ai_bot:
                     state["ai_bot_turns"][hash_key] = ai_turns + 1
@@ -787,9 +869,28 @@ def run_watcher(cdp_url: str, api_base: str, max_replies: int, live: bool) -> di
                 except Exception:
                     pass
                 log_live(f"[SENT LIVE ALIBABA REPLY] {cname} ({new_state}): {reply_msg[:110]}...")
+                # Real-Time Telegram Transcript Mirror so boss can verify reply accuracy live
+                send_telegram_alert(
+                    api_base,
+                    f"📨 Alibaba Reply — {cname}",
+                    f"Supplier: \"{' '.join(inbound.split())[:220]}\"\nBot ({new_state}): \"{reply_msg[:260]}\"",
+                )
                 time.sleep(random.randint(20, 45))
 
+    log_live(
+        f"Scan summary: {scan_stats['unread']} unread / {scan_stats['total']} total -> "
+        f"{scan_stats['matched']} matched DB, {scan_stats['skipped_unmatched']} skipped (non-freight/workmate), "
+        f"{scan_stats['already_answered']} already answered, {scan_stats['held_critic']} critic-held, {sent} replied."
+    )
+
     if gate_hit:
+        record_flight_event(
+            channel="alibaba",
+            job="alibaba_watcher",
+            event="gate_hit",
+            detail="Verification/login wall hit in Message Center",
+            api_base=api_base,
+        )
         pause_dt = (datetime.now(timezone.utc) + timedelta(hours=12)).isoformat()
         state["pause_until"] = pause_dt
         save_state(state)

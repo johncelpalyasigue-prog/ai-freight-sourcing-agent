@@ -20,6 +20,9 @@ ALIBABA_PAUSE_FLAG_FILE = DATA_DIR / "alibaba_paused.flag"
 _AIRLINE_OR_WRONG_COUNTRY_CUES = (
     "china airlines", "air china", "philippine airlines", "cebu pacific", "cathay pacific",
     "airasia", "singapore airlines", "vietnam airlines", "malaysia airlines",
+    "duty free", "duty-free", "airport departure", "international departure",
+    "ferragamo", "菲拉格慕", "免税", "出发大厅", "travel guide", "travel for dummies",
+    "filipinos in china", "sewing machine", "hotel", "boutique", "cosmetics",
     "vietnam", "vn shipping", "shipping vn", "dnp shipping", "malaysia", "indonesia",
     "thailand", "cambodia", "singapore", "pakistan", "nigeria", "kenya", "ghana",
     "jamaica", "mexico", "canada", "gcc", "dubai", "uae", "saudi", "qatar", "kuwait",
@@ -316,7 +319,15 @@ def is_irrelevant_fb_page(name: str, url: str = "", snippet: str = "") -> bool:
         return True
     # Check name + url FIRST (never let search-query strings in `snippet` falsely trigger has_ph!)
     name_url_blob = f"{name} {url}".lower()
-    if any(k in name_url_blob for k in ("china airlines", "air china", "philippine airlines", "cebu pacific", "cathay pacific", "airasia", "air cargo week", "freightwaves", "the loadstar")):
+    if any(
+        k in name_url_blob
+        for k in (
+            "china airlines", "air china", "philippine airlines", "cebu pacific", "cathay pacific",
+            "airasia", "air cargo week", "freightwaves", "the loadstar",
+            "duty free", "duty-free", "ferragamo", "菲拉格慕", "免税", "出发大厅",
+            "travel guide", "travel for dummies", "filipinos in china", "sewing machine",
+        )
+    ):
         return True
     has_wrong_in_name = any(k in name_url_blob for k in _AIRLINE_OR_WRONG_COUNTRY_CUES)
     has_ph_in_name = any(k in name_url_blob for k in _PH_LANE_CUES)
