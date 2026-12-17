@@ -46,7 +46,7 @@ os.environ.setdefault("PYTHONUTF8", "1")
 os.environ.setdefault("PYTHONIOENCODING", "utf-8")
 
 import httpx  # noqa: E402
-from runtime_paths import DATA_DIR, find_chrome_exe  # noqa: E402
+from runtime_paths import DATA_DIR, chrome_launch_args, find_chrome_exe  # noqa: E402
 
 FB_PROFILE_DIR = Path(r"C:\SBAutomation\FreightFB")
 ALI_PROFILE_DIR = Path(r"C:\SBAutomation\FreightAlibaba")
@@ -118,17 +118,7 @@ def _launch_chrome_cdp(profile_dir: Path, port: int, start_url: str, label: str)
         return
     profile_dir.mkdir(parents=True, exist_ok=True)
     flags = (subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP) if sys.platform == "win32" else 0
-    args = [
-        chrome_exe,
-        f"--user-data-dir={profile_dir}",
-        f"--remote-debugging-port={port}",
-        "--no-first-run",
-    ]
-    if port in (9222, 9223):
-        # Chrome drops session-only auth cookies (e.g. Alibaba "Continue with Google")
-        # on every clean exit unless the previous session is restored.
-        args.append("--restore-last-session")
-    args.append(start_url)
+    args = chrome_launch_args(chrome_exe, profile_dir, port, start_url)
     subprocess.Popen(
         args,
         cwd=str(APP_ROOT),

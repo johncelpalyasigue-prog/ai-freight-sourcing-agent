@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any
 import httpx
 from fb_safety import is_automation_paused
-from runtime_paths import APP_ROOT, DATA_DIR, find_chrome_exe
+from runtime_paths import APP_ROOT, DATA_DIR, chrome_launch_args, find_chrome_exe
 
 ROOT = APP_ROOT
 BACKEND_DIR = ROOT / "backend"
@@ -93,7 +93,7 @@ def restart_chrome_cdp() -> bool:
         if not chrome_exe:
             return False
         FB_PROFILE_DIR.mkdir(parents=True, exist_ok=True)
-        cmd = [chrome_exe, f"--user-data-dir={FB_PROFILE_DIR}", "--remote-debugging-port=9222", "--no-first-run", "--restore-last-session", "https://www.facebook.com/"]
+        cmd = chrome_launch_args(chrome_exe, FB_PROFILE_DIR, 9222, "https://www.facebook.com/")
     subprocess.Popen(
         cmd,
         cwd=str(ROOT),
@@ -130,7 +130,7 @@ def restart_alibaba_cdp() -> bool:
         chrome_exe = find_chrome_exe()
         if not chrome_exe:
             return False
-        cmd = [chrome_exe, f"--user-data-dir={ALIBABA_PROFILE_DIR}", "--remote-debugging-port=9223", "--no-first-run", "--restore-last-session", "https://www.alibaba.com/"]
+        cmd = chrome_launch_args(chrome_exe, ALIBABA_PROFILE_DIR, 9223, "https://www.alibaba.com/")
     subprocess.Popen(
         cmd,
         cwd=str(ROOT),
@@ -166,7 +166,7 @@ def restart_scraper_cdp() -> bool:
         chrome_exe = find_chrome_exe()
         if not chrome_exe:
             return False
-        cmd = [chrome_exe, f"--user-data-dir={SCRAPER_PROFILE_DIR}", "--remote-debugging-port=9224", "--no-first-run", "https://www.alibaba.com/"]
+        cmd = chrome_launch_args(chrome_exe, SCRAPER_PROFILE_DIR, 9224, "https://www.alibaba.com/")
     subprocess.Popen(
         cmd,
         cwd=str(ROOT),
