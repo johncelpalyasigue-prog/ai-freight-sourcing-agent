@@ -106,3 +106,13 @@ Full specification: [[Facebook Air & LCL Optimization Plan]]
 - **Pacing & Navigation Hygiene:** Pre-vetter capped at **3 storefronts per tick** with `8–15s` shared-IP pacing; `alibaba_human.scrape_alibaba_store_contacts()` stops and stays on the gate page (no re-navigation into flagged IP); chatter/followup/enrich now skip on shared cooldown and follow-up/enrich now honor `pause_until`; `idle_worker.py` stays quiet during shared-IP cooldown.
 - **Tests:** `backend/tests/test_parallel_pipeline.py` extended to 9 tests covering shared-IP cooldown, graduated scraper/chat pauses, login-wall 12h distinction, `"drag the slider"` detection, accurate alerts, and browser-free short-circuiting of every worker during cooldown. Full suite: `79 passed` (1 pre-existing date-sensitive `requeue_unsent_alibaba` test failure from fixed Dec 7 message dates).
 - **Portable EXE:** `dist/FreightAgentPH/FreightAgentPH.exe` rebuilt via `build_exe.bat` at `17:05` with `alibaba_ip_safety` bundled (`Analysis-00.toc` verified). The separate `Desktop\Air Freight Agent Exe\FreightAgentPH` runtime copy was left untouched because the stack was not running; copy the new `dist\FreightAgentPH` folder over it before restarting the live stack.
+
+---
+
+## 7. Persistent Browser Login Fix (`--restore-last-session`)
+
+- **Problem:** Clicking `launch_alibaba_browser.bat` still landed on the login / `"Continue with Google"` screen even after the account had already been logged in.
+- **Root Cause:** The Alibaba profile (`C:\SBAutomation\FreightAlibaba`) has persistent Google/Alibaba cookies, but Alibaba's auth token (`xman_t` family) is a **session-only cookie**. Chrome deletes session-only cookies on a normal exit unless the previous session is restored, so every clean relaunch looked logged out.
+- **Fix:** Added `--restore-last-session` to `launch_alibaba_browser.bat`, `launch_fb_browser.bat`, `launcher.py` (`_launch_chrome_cdp` for ports `9222`/`9223`), and `health_watchdog.py` fallback restarts for `:9222`/`:9223`. The guest scraper `:9224` deliberately stays fresh (no restore).
+- **Verified Locally:** Temporary Chrome profile test — default launch lost the session cookie (`COOKIE:`), while `--restore-last-session` preserved it (`COOKIE:sess=abc123`). Existing `FreightAlibaba` Cookies DB has 155 persistent cookies and no retained session cookies, matching the symptom.
+- **Tests:** New `backend/tests/test_browser_session_persistence.py` locks the launcher/watchdog flags; docs updated in `How It Works.md` and `Setup & Configuration.md`.

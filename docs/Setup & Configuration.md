@@ -23,8 +23,8 @@ Back to [[How It Works]]
    - **Alibaba Agent ONLY (`:9223`):** Double-click **`start_alibaba_only.bat`** (or run `start_autopilot.bat alibaba`). Skips Facebook Chrome (`:9222`) and pauses FB jobs & watchdog checks.
    - **Dashboard & API only:** Double-click **`start.bat`**.
 3. You can also switch modes live at any time without restarting via the **Dashboard top bar** (`FB + ALI` | `FB ONLY` | `ALIBABA ONLY` | `PAUSED`), **Telegram** (`"fb only"`, `"fb lang"`, `"alibaba only"`, `"taobao lang"`, `"both"`, `"pause fb"`, `"pause alibaba"`), or **Hermes** (`POST /api/scheduler/channel-mode`).
-4. **Dedicated Facebook Chrome (`:9222`):** `launch_fb_browser.bat` → isolated profile `C:\SBAutomation\FreightFB`.
-5. **Dedicated Alibaba Chrome (`:9223`):** `launch_alibaba_browser.bat` → isolated profile `C:\SBAutomation\FreightAlibaba`.
+4. **Dedicated Facebook Chrome (`:9222`):** `launch_fb_browser.bat` → isolated profile `C:\SBAutomation\FreightFB` (launched with `--restore-last-session` so session-only login cookies persist across restarts).
+5. **Dedicated Alibaba Chrome (`:9223`):** `launch_alibaba_browser.bat` → isolated profile `C:\SBAutomation\FreightAlibaba` (launched with `--restore-last-session` so Alibaba/Google login cookies persist across restarts).
 
 ### Startup vs. Autopilot Behavior (What Happens Right When You Open the App)
 - **Opening `start.bat` ONLY:** Starts the **FastAPI Backend + Dashboard (`:8000`)** only. It does **NOT** launch Facebook Chrome (`:9222`), Alibaba Chrome (`:9223`), or the Hermes/Autopilot scheduler.

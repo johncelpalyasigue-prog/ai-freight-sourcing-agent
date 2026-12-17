@@ -14,4 +14,4 @@ echo.
 echo Log in ONCE to your dedicated work Facebook account in the window that opens.
 echo Your personal Chrome profile is completely separate and untouched.
 
-start "" "%CHROME_EXE%" --user-data-dir="%PROFILE_DIR%" --remote-debugging-port=9222 --no-first-run "https://www.facebook.com/"
+start "" "%CHROME_EXE%" --user-data-dir="%PROFILE_DIR%" --remote-debugging-port=9222 --no-first-run --restore-last-session "https://www.facebook.com/"

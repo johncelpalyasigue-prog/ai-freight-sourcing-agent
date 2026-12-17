@@ -93,7 +93,7 @@ def restart_chrome_cdp() -> bool:
         if not chrome_exe:
             return False
         FB_PROFILE_DIR.mkdir(parents=True, exist_ok=True)
-        cmd = [chrome_exe, f"--user-data-dir={FB_PROFILE_DIR}", "--remote-debugging-port=9222", "--no-first-run", "https://www.facebook.com/"]
+        cmd = [chrome_exe, f"--user-data-dir={FB_PROFILE_DIR}", "--remote-debugging-port=9222", "--no-first-run", "--restore-last-session", "https://www.facebook.com/"]
     subprocess.Popen(
         cmd,
         cwd=str(ROOT),
@@ -130,7 +130,7 @@ def restart_alibaba_cdp() -> bool:
         chrome_exe = find_chrome_exe()
         if not chrome_exe:
             return False
-        cmd = [chrome_exe, f"--user-data-dir={ALIBABA_PROFILE_DIR}", "--remote-debugging-port=9223", "--no-first-run", "https://www.alibaba.com/"]
+        cmd = [chrome_exe, f"--user-data-dir={ALIBABA_PROFILE_DIR}", "--remote-debugging-port=9223", "--no-first-run", "--restore-last-session", "https://www.alibaba.com/"]
     subprocess.Popen(
         cmd,
         cwd=str(ROOT),
