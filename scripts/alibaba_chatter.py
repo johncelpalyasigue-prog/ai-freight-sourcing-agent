@@ -16,7 +16,8 @@ from typing import Any
 import httpx
 from playwright.sync_api import sync_playwright
 
-from alibaba_harvester import detect_alibaba_gate, load_state, save_state
+from alibaba_harvester import detect_alibaba_gate, detect_alibaba_gate_kind, load_state, save_state
+from alibaba_ip_safety import apply_gate_pause_to_state, get_shared_cooldown
 from alibaba_human import (
     ALIBABA_CONTACT_BUTTON_SELECTORS,
     connect_over_cdp_with_recovery,
@@ -76,6 +77,21 @@ def log_live(msg: str) -> None:
         f.write(line + "\n")
 
 
+def _chat_gate_block_reason(state: dict[str, Any]) -> tuple[str, str]:
+    """Returns (status, log_message) when :9223 must skip due to pause_until or shared-IP cooldown."""
+    pu = state.get("pause_until")
+    if pu:
+        try:
+            if datetime.now(timezone.utc) < datetime.fromisoformat(pu):
+                return "paused_gate", f"Alibaba paused until {pu}."
+        except Exception:
+            pass
+    cd_active, cd_until = get_shared_cooldown()
+    if cd_active:
+        return "shared_ip_cooldown", f"Shared-IP Alibaba cooldown active until {cd_until} — skipping to avoid the slider."
+    return "", ""
+
+
 def run_chatter(cdp_url: str, api_base: str, max_dms: int, live: bool, daily_cap: int | None = None) -> dict[str, Any]:
     paused, p_src = is_automation_paused(api_base, channel="alibaba")
     if paused and live:
@@ -87,13 +103,10 @@ def run_chatter(cdp_url: str, api_base: str, max_dms: int, live: bool, daily_cap
     state.setdefault("contacted_ids", [])
     if daily_cap is None:
         daily_cap = get_alibaba_warmup_daily_cap(state)
-    if state.get("pause_until"):
-        try:
-            if datetime.now(timezone.utc) < datetime.fromisoformat(state["pause_until"]):
-                log_live(f"Alibaba paused until {state['pause_until']}.")
-                return {"status": "paused_gate", "sent": 0}
-        except Exception:
-            pass
+    block_status, block_msg = _chat_gate_block_reason(state)
+    if block_status:
+        log_live(block_msg)
+        return {"status": block_status, "sent": 0}
 
     today = datetime.now().strftime("%Y-%m-%d")
     sent_today = int(state["daily_sent"].get(today, 0))
@@ -159,6 +172,8 @@ def run_chatter(cdp_url: str, api_base: str, max_dms: int, live: bool, daily_cap
 
     sent_count = 0
     gate_hit = False
+    gate_kind = "slider"
+    gate_detail = "Alibaba Auto-Chatter verification gate"
 
     with sync_playwright() as p:
         browser = connect_over_cdp_with_recovery(
@@ -206,6 +221,8 @@ def run_chatter(cdp_url: str, api_base: str, max_dms: int, live: bool, daily_cap
             page.goto(url, wait_until="domcontentloaded", timeout=45000)
             if detect_alibaba_gate(page):
                 gate_hit = True
+                gate_kind = detect_alibaba_gate_kind(page) or "slider"
+                gate_detail = f"Chatter (:9223) hit {gate_kind} opening #{fid} {cname}"
                 break
 
             # Fast-path dwell if pre-vetted on :9224; guest-fallback contact grab if :9224 saw 0 contacts!
@@ -227,6 +244,11 @@ def run_chatter(cdp_url: str, api_base: str, max_dms: int, live: bool, daily_cap
                         log_live(f"  [CONTACTS CAPTURED #{fid}] {cname}: {contact_patch}")
                 except Exception:
                     pass
+            if detect_alibaba_gate(page):
+                gate_hit = True
+                gate_kind = detect_alibaba_gate_kind(page) or "slider"
+                gate_detail = f"Chatter (:9223) hit {gate_kind} scraping contacts for #{fid} {cname}"
+                break
             if not live:
                 if find_visible_locator(page, ALIBABA_CONTACT_BUTTON_SELECTORS) is None:
                     log_live(f"  [SKIP] {cname}: no Chat/Contact button found.")
@@ -257,6 +279,8 @@ def run_chatter(cdp_url: str, api_base: str, max_dms: int, live: bool, daily_cap
                     save_state(state)
                 continue
             if open_status == "gate_hit":
+                gate_kind = (detect_alibaba_gate_kind(target_page) if target_page is not None else "") or "slider"
+                gate_detail = f"Chatter (:9223) hit {gate_kind} opening composer for #{fid} {cname}"
                 record_flight_event(
                     channel="alibaba",
                     job="alibaba_chatter",
@@ -369,16 +393,21 @@ def run_chatter(cdp_url: str, api_base: str, max_dms: int, live: bool, daily_cap
                 pass
 
     if gate_hit:
-        now_utc = datetime.now(timezone.utc)
-        pause_dt = (now_utc + timedelta(hours=12)).isoformat()
-        state["pause_until"] = pause_dt
-        state["last_gate_hit_at"] = now_utc.isoformat()
+        info = apply_gate_pause_to_state(
+            state,
+            source="chat",
+            port=9223,
+            job="alibaba_chatter",
+            kind=gate_kind,
+            detail=gate_detail,
+            pause_key="pause_until",
+            alert_fn=send_telegram_alert,
+            api_base=api_base,
+        )
         save_state(state)
-        log_live(f"ALIBABA VERIFICATION/LOGIN GATE HIT — paused 12h until {pause_dt}")
-        send_telegram_alert(
-            api_base,
-            "ALIBABA VERIFICATION / LOGIN NEEDED",
-            f"Alibaba Auto-Chatter (:9223) hit a verification/login gate and paused until {pause_dt}.",
+        log_live(
+            f"ALIBABA VERIFICATION GATE HIT ({gate_kind}) — paused {info['pause_hours']:g}h until {info['pause_until']}; "
+            f"shared-IP cooldown on :9224 until {info['shared_cooldown_until']}."
         )
 
     client.close()
@@ -419,6 +448,10 @@ def run_alibaba_followup(cdp_url: str, api_base: str, live: bool, min_hours: flo
         return {"status": "paused_global", "sent": 0}
 
     state = load_state()
+    block_status, block_msg = _chat_gate_block_reason(state)
+    if block_status:
+        log_live(block_msg)
+        return {"status": block_status, "sent": 0}
     nudged_ids = set(state.get("nudged_ids") or [])
     needs_human = set(state.get("needs_human") or [])
     client = httpx.Client(base_url=api_base, timeout=45.0, trust_env=False)
@@ -442,6 +475,8 @@ def run_alibaba_followup(cdp_url: str, api_base: str, live: bool, min_hours: flo
         return {"status": "blocked", "sent": 0}
 
     gate_hit = False
+    gate_kind = "slider"
+    gate_detail = f"Follow-up (:9223) gate on #{fid} {cname}"
     sent = 0
     with sync_playwright() as p:
         browser = connect_over_cdp_with_recovery(
@@ -453,6 +488,7 @@ def run_alibaba_followup(cdp_url: str, api_base: str, live: bool, min_hours: flo
         page.goto(url, wait_until="domcontentloaded", timeout=45000)
         if detect_alibaba_gate(page):
             gate_hit = True
+            gate_kind = detect_alibaba_gate_kind(page) or "slider"
         else:
             human_read_supplier_profile(page, min_s=3.5, max_s=6.5)
             if not live:
@@ -465,6 +501,7 @@ def run_alibaba_followup(cdp_url: str, api_base: str, live: bool, min_hours: flo
                 )
                 if open_status == "gate_hit":
                     gate_hit = True
+                    gate_kind = (detect_alibaba_gate_kind(target_page) if target_page is not None else "") or "slider"
                 elif open_status == "ready":
                     ok_send = send_alibaba_composer_message(
                         target_page, composer_ctx, box, msg_text, human_type, log_fn=log_live
@@ -487,18 +524,30 @@ def run_alibaba_followup(cdp_url: str, api_base: str, live: bool, min_hours: flo
                         target_page.close()
                     except Exception:
                         pass
-                # Return cleanly to Alibaba inbox after follow-up
-                try:
-                    page.goto("https://message.alibaba.com/", wait_until="domcontentloaded", timeout=35000)
-                except Exception:
-                    pass
+                # Return cleanly to Alibaba inbox after follow-up (never re-navigate into a gate)
+                if not gate_hit:
+                    try:
+                        page.goto("https://message.alibaba.com/", wait_until="domcontentloaded", timeout=35000)
+                    except Exception:
+                        pass
 
     if gate_hit:
-        now_utc = datetime.now(timezone.utc)
-        state["pause_until"] = (now_utc + timedelta(hours=12)).isoformat()
-        state["last_gate_hit_at"] = now_utc.isoformat()
+        info = apply_gate_pause_to_state(
+            state,
+            source="chat",
+            port=9223,
+            job="alibaba_followup",
+            kind=gate_kind,
+            detail=gate_detail,
+            pause_key="pause_until",
+            alert_fn=send_telegram_alert,
+            api_base=api_base,
+        )
         save_state(state)
-        log_live("ALIBABA GATE HIT during follow-up — paused 12h.")
+        log_live(
+            f"ALIBABA VERIFICATION GATE HIT ({gate_kind}) during follow-up — paused {info['pause_hours']:g}h until {info['pause_until']}; "
+            f"shared-IP cooldown on :9224 until {info['shared_cooldown_until']}."
+        )
     client.close()
     return {"status": "gate_paused" if gate_hit else "completed", "sent": sent}
 
@@ -510,6 +559,10 @@ def run_alibaba_enrich(cdp_url: str, api_base: str, live: bool) -> dict[str, Any
         return {"status": "paused_global", "enriched": 0}
 
     state = load_state()
+    block_status, block_msg = _chat_gate_block_reason(state)
+    if block_status:
+        log_live(block_msg)
+        return {"status": block_status, "enriched": 0}
     enriched_ids = set(state.get("enriched_ids") or [])
     client = httpx.Client(base_url=api_base, timeout=45.0, trust_env=False)
     all_fwds = client.get("/api/forwarders?limit=1000").json()
@@ -527,6 +580,8 @@ def run_alibaba_enrich(cdp_url: str, api_base: str, live: bool) -> dict[str, Any
     fwd = cands[0]
     fid, cname, url = fwd["id"], fwd["company_name"], fwd["website_url"]
     gate_hit = False
+    gate_kind = "slider"
+    gate_detail = f"Enrich (:9223) gate on #{fid} {cname}"
     found_contacts: dict[str, str] = {}
 
     with sync_playwright() as p:
@@ -539,46 +594,62 @@ def run_alibaba_enrich(cdp_url: str, api_base: str, live: bool) -> dict[str, Any
         page.goto(url, wait_until="domcontentloaded", timeout=45000)
         if detect_alibaba_gate(page):
             gate_hit = True
+            gate_kind = detect_alibaba_gate_kind(page) or "slider"
         else:
             human_read_supplier_profile(page, min_s=5.0, max_s=9.0)
             found_contacts = scrape_alibaba_store_contacts(
                 page, url, check_contactinfo=True, detect_gate_fn=detect_alibaba_gate
             )
-            if not found_contacts:
-                body_text = ""
-                try:
-                    body_text = page.evaluate("() => (document.body.innerText || '').slice(0, 12000)") or ""
-                except Exception:
-                    pass
-                found_contacts = extract_contacts_from_text(body_text)
-            if found_contacts and live:
-                try:
-                    client.patch(f"/api/forwarders/{fid}", json=found_contacts)
-                    log_live(f"  [ENRICHED #{fid}] {cname}: saved {found_contacts}")
-                except Exception:
-                    pass
+            if detect_alibaba_gate(page):
+                gate_hit = True
+                gate_kind = detect_alibaba_gate_kind(page) or "slider"
             else:
-                log_live(f"  [ENRICHED #{fid}] {cname}: profile & contactinfo reviewed (no public direct email/WA/Viber listed).")
-            enr = state.setdefault("enriched_ids", [])
-            if fid not in enr:
-                enr.append(fid)
-            today = datetime.now().strftime("%Y-%m-%d")
-            de = state.setdefault("daily_enriches", {})
-            de[today] = int(de.get(today, 0)) + 1
-            state["last_enrich_at"] = time.time()
-            save_state(state)
-            if get_automation_policy(api_base).get("inbox_watcher_enabled", False):
-                try:
-                    page.goto("https://message.alibaba.com/", wait_until="domcontentloaded", timeout=35000)
-                except Exception:
-                    pass
+                if not found_contacts:
+                    body_text = ""
+                    try:
+                        body_text = page.evaluate("() => (document.body.innerText || '').slice(0, 12000)") or ""
+                    except Exception:
+                        pass
+                    found_contacts = extract_contacts_from_text(body_text)
+                if found_contacts and live:
+                    try:
+                        client.patch(f"/api/forwarders/{fid}", json=found_contacts)
+                        log_live(f"  [ENRICHED #{fid}] {cname}: saved {found_contacts}")
+                    except Exception:
+                        pass
+                else:
+                    log_live(f"  [ENRICHED #{fid}] {cname}: profile & contactinfo reviewed (no public direct email/WA/Viber listed).")
+                enr = state.setdefault("enriched_ids", [])
+                if fid not in enr:
+                    enr.append(fid)
+                today = datetime.now().strftime("%Y-%m-%d")
+                de = state.setdefault("daily_enriches", {})
+                de[today] = int(de.get(today, 0)) + 1
+                state["last_enrich_at"] = time.time()
+                save_state(state)
+                if get_automation_policy(api_base).get("inbox_watcher_enabled", False):
+                    try:
+                        page.goto("https://message.alibaba.com/", wait_until="domcontentloaded", timeout=35000)
+                    except Exception:
+                        pass
 
     if gate_hit:
-        now_utc = datetime.now(timezone.utc)
-        state["pause_until"] = (now_utc + timedelta(hours=12)).isoformat()
-        state["last_gate_hit_at"] = now_utc.isoformat()
+        info = apply_gate_pause_to_state(
+            state,
+            source="chat",
+            port=9223,
+            job="alibaba_enrich",
+            kind=gate_kind,
+            detail=gate_detail,
+            pause_key="pause_until",
+            alert_fn=send_telegram_alert,
+            api_base=api_base,
+        )
         save_state(state)
-        log_live("ALIBABA GATE HIT during profile enrichment — paused 12h.")
+        log_live(
+            f"ALIBABA VERIFICATION GATE HIT ({gate_kind}) during profile enrichment — paused {info['pause_hours']:g}h until {info['pause_until']}; "
+            f"shared-IP cooldown on :9224 until {info['shared_cooldown_until']}."
+        )
     client.close()
     return {"status": "gate_paused" if gate_hit else "completed", "enriched": 1 if not gate_hit else 0, "contacts": found_contacts}
 

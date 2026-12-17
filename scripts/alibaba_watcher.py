@@ -23,7 +23,14 @@ from typing import Any
 import httpx
 from playwright.sync_api import sync_playwright
 
-from alibaba_harvester import detect_alibaba_gate, is_valid_alibaba_forwarder, load_state, save_state
+from alibaba_harvester import (
+    detect_alibaba_gate,
+    detect_alibaba_gate_kind,
+    is_valid_alibaba_forwarder,
+    load_state,
+    save_state,
+)
+from alibaba_ip_safety import apply_gate_pause_to_state, get_shared_cooldown
 from alibaba_human import (
     ALIBABA_COMPOSER_SELECTORS,
     connect_over_cdp_with_recovery,
@@ -386,6 +393,11 @@ def run_watcher(cdp_url: str, api_base: str, max_replies: int, live: bool) -> di
         except Exception:
             pass
 
+    cd_active, cd_until = get_shared_cooldown()
+    if cd_active:
+        log_live(f"Shared-IP Alibaba cooldown active until {cd_until} (Scraper :9224 hit a gate) — skipping inbox watcher to avoid the slider.")
+        return {"status": "shared_ip_cooldown", "processed": 0, "sent": 0}
+
     client = httpx.Client(base_url=api_base, timeout=60.0, trust_env=False)
     fwds = [
         f
@@ -399,6 +411,7 @@ def run_watcher(cdp_url: str, api_base: str, max_replies: int, live: bool) -> di
     processed = 0
     sent = 0
     gate_hit = False
+    gate_kind = "slider"
     scan_stats = {"unread": 0, "total": 0, "matched": 0, "skipped_unmatched": 0, "already_answered": 0, "held_critic": 0}
 
     with sync_playwright() as p:
@@ -429,6 +442,7 @@ def run_watcher(cdp_url: str, api_base: str, max_replies: int, live: bool) -> di
             human_idle(page, 3.0, 5.0)
         if detect_alibaba_gate(page):
             gate_hit = True
+            gate_kind = detect_alibaba_gate_kind(page) or "slider"
         else:
             # Dismiss any Alibaba inbox onboarding tooltip/overlay that intercepts clicks
             try:
@@ -888,17 +902,24 @@ def run_watcher(cdp_url: str, api_base: str, max_replies: int, live: bool) -> di
             channel="alibaba",
             job="alibaba_watcher",
             event="gate_hit",
-            detail="Verification/login wall hit in Message Center",
+            detail=f"Verification/login wall hit in Message Center ({gate_kind})",
             api_base=api_base,
         )
-        pause_dt = (datetime.now(timezone.utc) + timedelta(hours=12)).isoformat()
-        state["pause_until"] = pause_dt
+        info = apply_gate_pause_to_state(
+            state,
+            source="chat",
+            port=9223,
+            job="alibaba_watcher",
+            kind=gate_kind,
+            detail=f"Verification/login wall hit in Message Center ({gate_kind})",
+            pause_key="pause_until",
+            alert_fn=send_telegram_alert,
+            api_base=api_base,
+        )
         save_state(state)
-        log_live(f"ALIBABA VERIFICATION/LOGIN GATE HIT — paused 12h until {pause_dt}")
-        send_telegram_alert(
-            api_base,
-            "Alibaba — Kailangan ng Manual Check (Naka-Pause 12h)",
-            "May lumabas na login o verification screen sa Alibaba Chrome kaya nag-pause muna ang bot para safe ang account mo. Pakisilip ang Alibaba Chrome window.",
+        log_live(
+            f"ALIBABA VERIFICATION GATE HIT ({gate_kind}) — paused {info['pause_hours']:g}h until {info['pause_until']}; "
+            f"shared-IP cooldown on :9224 until {info['shared_cooldown_until']}."
         )
 
     client.close()

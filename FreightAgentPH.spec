@@ -88,6 +88,7 @@ hiddenimports += [
     "fb_messenger_watcher",
     "fb_organic_activity",
     "alibaba_human",
+    "alibaba_ip_safety",
     "alibaba_lock",
     "scraper_lock",
     "alibaba_harvester",

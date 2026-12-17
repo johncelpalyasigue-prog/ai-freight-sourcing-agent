@@ -7,12 +7,14 @@ Runs 100% concurrently with logged-in Alibaba Chat/Watcher (:9223) using its own
 Smart Auto-Refill Buffer:
 - Maintains 10..30 pre-vetted `ready_to_chat=True` Alibaba leads (at least 50% Air Freight).
 - When ready < 10 and unvetted < 5 (or ready Air < 5), harvests fresh Air+LCL suppliers on :9224 first.
-- Pre-vets up to `max_prep` (default 5) storefronts per tick with polite 3-6s shared-IP pacing:
+- Pre-vets up to `PREVET_MAX_PER_TICK` (3) storefronts per tick with gentle 8-15s shared-IP pacing:
     1. Scrapes public company_profile.html + /contactinfo.html (WA/Viber/Phone/Email/WeChat)
     2. Verifies live Chat/Contact CTA button (pre-retires unreachable storefronts -> chat_button_verified=False)
     3. Pre-generates a unique Qwen Stage-1 opener (/assisted-draft?channel=alibaba) validated by validate_outbound_reply
     4. Patches `ready_to_chat=True`, `pre_drafted_opener`, `chat_button_verified=True` into SQLite
-- If :9224 hits a slider CAPTCHA, pauses ONLY :9224 for 2h (Chat :9223 continues replying uninterrupted!).
+- Shared-IP safety (:9224 + :9223 share ONE public IP): if :9224 hits a slider CAPTCHA, it pauses
+  with a graduated cooldown (2h -> 4h -> 6h) AND puts :9223 into a short shared-IP quiet window
+  (data/alibaba_ip_gate.json) so Chat/Watcher does not walk into the same slider.
 """
 from __future__ import annotations
 
@@ -29,9 +31,16 @@ from playwright.sync_api import sync_playwright
 from alibaba_harvester import (
     DEFAULT_QUERIES,
     detect_alibaba_gate,
+    detect_alibaba_gate_kind,
     load_scraper_state,
     run_harvester,
     save_scraper_state,
+)
+from alibaba_ip_safety import (
+    PREVET_MAX_PER_TICK,
+    PREVET_PACING_SECONDS,
+    apply_gate_pause_to_state,
+    get_shared_cooldown,
 )
 from alibaba_human import (
     ALIBABA_CONTACT_BUTTON_SELECTORS,
@@ -159,10 +168,19 @@ def run_prevetter(
     if pu:
         try:
             if datetime.now(timezone.utc) < datetime.fromisoformat(pu):
-                log_live(f"Scraper (:9224) paused until {pu} (Chat :9223 unaffected).")
+                log_live(f"Scraper (:9224) paused until {pu} (prior verification gate).")
                 return {"status": "paused_scraper_gate", "prepped": 0}
         except Exception:
             pass
+
+    cd_active, cd_until = get_shared_cooldown()
+    if cd_active:
+        log_live(f"Shared-IP Alibaba cooldown active until {cd_until} (Chat :9223 hit a gate) — skipping pre-vet.")
+        return {"status": "shared_ip_cooldown", "prepped": 0}
+
+    effective_max_prep = max(1, min(int(max_prep), PREVET_MAX_PER_TICK))
+    if effective_max_prep != int(max_prep):
+        log_live(f"Shared-IP pacing cap: clamping max_prep {max_prep} -> {effective_max_prep} storefronts per tick.")
 
     client = httpx.Client(base_url=api_base, timeout=45.0, trust_env=False)
     try:
@@ -172,7 +190,7 @@ def run_prevetter(
         client.close()
         return {"status": "api_error", "prepped": 0}
 
-    plan = compute_prevet_plan(all_fwds, max_prep=max_prep)
+    plan = compute_prevet_plan(all_fwds, max_prep=effective_max_prep)
     if plan["prep_quota"] <= 0:
         log_live(
             f"[BUFFER FULL] Ready-to-Chat queue at {plan['ready_all']}/{BUFFER_MAX} "
@@ -191,14 +209,21 @@ def run_prevetter(
         )
         hres = run_harvester(cdp_url, api_base, queries, max_leads=6, dry_run=not live)
         harvested = int(hres.get("saved") or 0)
-        if hres.get("status") == "gate_paused":
+        if hres.get("status") in ("gate_paused", "paused_gate", "shared_ip_cooldown"):
             client.close()
-            return {"status": "paused_scraper_gate", "prepped": 0, "harvested": harvested}
+            st = "shared_ip_cooldown" if hres.get("status") == "shared_ip_cooldown" else "paused_scraper_gate"
+            return {"status": st, "prepped": 0, "harvested": harvested}
         try:
             all_fwds = client.get("/api/forwarders?limit=1000").json()
-            plan = compute_prevet_plan(all_fwds, max_prep=max_prep)
+            plan = compute_prevet_plan(all_fwds, max_prep=effective_max_prep)
         except Exception:
             pass
+
+    cd_active, cd_until = get_shared_cooldown()
+    if cd_active:
+        client.close()
+        log_live(f"Shared-IP Alibaba cooldown active until {cd_until} — skipping pre-vet navigation.")
+        return {"status": "shared_ip_cooldown", "prepped": 0, "harvested": harvested}
 
     candidates = plan["candidates"]
     if not candidates:
@@ -213,6 +238,8 @@ def run_prevetter(
     prepped = 0
     unreachable = 0
     gate_hit = False
+    gate_kind = "slider"
+    gate_detail = "Pre-Vetter verification gate on :9224"
 
     with sync_playwright() as p:
         browser = connect_over_cdp_with_recovery(
@@ -249,6 +276,8 @@ def run_prevetter(
 
             if detect_alibaba_gate(page):
                 gate_hit = True
+                gate_kind = detect_alibaba_gate_kind(page) or "slider"
+                gate_detail = f"Scraper (:9224) hit {gate_kind} while pre-vetting #{fid} {cname}"
                 record_flight_event(
                     channel="alibaba_scraper",
                     job="alibaba_prevetter",
@@ -266,6 +295,8 @@ def run_prevetter(
             has_btn, btn_detail = verify_storefront_has_chat_button(page, url, detect_alibaba_gate)
             if btn_detail == "gate_hit":
                 gate_hit = True
+                gate_kind = detect_alibaba_gate_kind(page) or "slider"
+                gate_detail = f"Scraper (:9224) hit {gate_kind} verifying Chat CTA for #{fid} {cname}"
                 break
 
             # 2. Scrape public contacts from company_profile.html + /contactinfo.html
@@ -282,6 +313,23 @@ def run_prevetter(
             except Exception:
                 pass
 
+            if detect_alibaba_gate(page):
+                gate_hit = True
+                gate_kind = detect_alibaba_gate_kind(page) or "slider"
+                gate_detail = f"Scraper (:9224) hit {gate_kind} scraping contacts for #{fid} {cname}"
+                record_flight_event(
+                    channel="alibaba_scraper",
+                    job="alibaba_prevetter",
+                    event="gate_hit",
+                    detail=f"Scraper (:9224) gate while scraping contacts for #{fid} {cname}",
+                    page=page,
+                    forwarder_id=fid,
+                    company_name=cname,
+                    url=url,
+                    api_base=api_base,
+                )
+                break
+
             if not has_btn:
                 unreachable += 1
                 log_live(f"  [PRE-VET UNREACHABLE] #{fid} {cname}: no Chat CTA ({btn_detail}) — retired before :9223 wastes clicks.")
@@ -290,7 +338,7 @@ def run_prevetter(
                         f"/api/forwarders/{fid}",
                         json={**contact_patch, "ready_to_chat": False, "chat_button_verified": False},
                     )
-                time.sleep(random.uniform(3.0, 5.5))
+                time.sleep(random.uniform(*PREVET_PACING_SECONDS))
                 continue
 
             # 3. Pre-generate unique Qwen Stage-1 opener (automatically avoids other pre_drafted_openers!)
@@ -324,19 +372,26 @@ def run_prevetter(
                 prepped += 1
                 log_live(f"  [DRY-RUN READY_TO_CHAT #{fid}] {cname} ({btn_detail})")
 
-            # Shared-IP polite pacing (3-6s between storefront visits)
+            # Shared-IP gentle pacing (8-15s between storefront visits)
             if idx < len(candidates) - 1:
-                time.sleep(random.uniform(3.0, 6.0))
+                time.sleep(random.uniform(*PREVET_PACING_SECONDS))
 
     if gate_hit:
-        pause_dt = (datetime.now(timezone.utc) + timedelta(hours=2)).isoformat()
-        scr_state["scraper_pause_until"] = pause_dt
+        info = apply_gate_pause_to_state(
+            scr_state,
+            source="scraper",
+            port=9224,
+            job="alibaba_prevetter",
+            kind=gate_kind,
+            detail=gate_detail,
+            pause_key="scraper_pause_until",
+            alert_fn=send_telegram_alert,
+            api_base=api_base,
+        )
         save_scraper_state(scr_state)
-        log_live(f"SCRAPER (:9224) PAUSED 2h until {pause_dt} (Chat :9223 stays active!).")
-        send_telegram_alert(
-            api_base,
-            "Alibaba Scraper (:9224) Paused 2h — Chat (:9223) Still Running",
-            f"Pre-Vetter on :9224 hit a slider CAPTCHA and paused until {pause_dt}. Logged-in Alibaba Chat (:9223) is unaffected and still running.",
+        log_live(
+            f"SCRAPER (:9224) GATE HIT ({gate_kind}) — paused {info['pause_hours']:g}h until {info['pause_until']}; "
+            f"shared-IP cooldown on :9223 until {info['shared_cooldown_until']}."
         )
     else:
         reset_channel_streak("alibaba_scraper")

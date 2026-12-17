@@ -31,6 +31,7 @@ import httpx
 
 from alibaba_chatter import is_alibaba_followup_eligible
 from alibaba_human import get_alibaba_warmup_daily_cap
+from alibaba_ip_safety import get_shared_cooldown
 from fb_human import get_warmup_daily_cap
 from fb_safety import get_automation_policy, is_automation_paused, is_junk_company_name, is_within_active_hours
 from runtime_paths import APP_ROOT, DATA_DIR, build_worker_cmd
@@ -220,6 +221,10 @@ def run_idle_fill(channel: str, api_base: str = "http://127.0.0.1:8000", live: b
         state = _load_json(state_path)
         if _is_future_iso(state.get("pause_until")):
             return "paused_gate"
+        cd_active, cd_until = get_shared_cooldown()
+        if cd_active:
+            _log_channel("alibaba", f"Shared-IP cooldown active until {cd_until} — staying quiet (no navigation).")
+            return "shared_ip_cooldown"
         sent_today = int((state.get("daily_sent") or {}).get(today, 0))
         daily_cap = get_alibaba_warmup_daily_cap(state)
         harvests_today = int((state.get("daily_harvests") or {}).get(today, 0))

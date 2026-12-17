@@ -78,7 +78,7 @@ Open **Settings & Campaign** in the left sidebar and configure each section:
 
 - **Global & Per-Channel Pause Kill-Switch (`POST /api/scheduler/pause`, `POST /api/scheduler/channel-mode`, `data/automation_paused.flag`, `data/fb_paused.flag`, `data/alibaba_paused.flag`):** Instantly stops all automation OR isolates a single channel (`fb_only` / `alibaba_only`) — Watchdog (`health_watchdog.py`) and all FB/Alibaba scripts exit cleanly and **will NOT relaunch disabled Chrome ports**.
 - **Hard Pre-Send Safety Gates (`scripts/fb_safety.py`):** Strict `fb_thread_id` allowlist, `/messages/t/` URL + active chat header verify, auto-close floating mini-chats, final outbound language/content sanity lock, and instant Telegram `[NEEDS_HUMAN]` alerts (`POST /api/export/telegram-alert`).
-- **Daily Caps:** Email `20/day`; Facebook warm-up `5→8→12/day`; Alibaba warm-up `6→8→12/day`; any FB checkpoint (24h) or Alibaba login/CAPTCHA gate (12h) triggers an immediate pause + Telegram alert.
+- **Daily Caps:** Email `20/day`; Facebook warm-up `5→8→12/day`; Alibaba warm-up `6→8→12/day`; any FB checkpoint (24h) or Alibaba login wall (12h) triggers an immediate pause + Telegram alert. Alibaba slider CAPTCHA gates use graduated shared-IP cool-downs (`data/alibaba_ip_gate.json`: 20-min cross-port quiet window; `2h→4h→6h` on scraper `:9224`, `2h→4h→8h` on chat/watcher `:9223`).
 
 ---
 

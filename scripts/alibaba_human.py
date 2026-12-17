@@ -377,10 +377,14 @@ def scrape_alibaba_store_contacts(
         _, contact_url = build_alibaba_store_urls(store_url or getattr(page, "url", None))
         if contact_url and contact_url.lower() not in (getattr(page, "url", "") or "").lower():
             orig_url = getattr(page, "url", None)
+            gate_seen = False
             try:
                 page.goto(contact_url, wait_until="domcontentloaded", timeout=25000)
                 page.wait_for_timeout(1600)
-                if not (detect_gate_fn and detect_gate_fn(page)):
+                if detect_gate_fn and detect_gate_fn(page):
+                    # Stay on the gate page so caller can pause immediately (never re-navigate a flagged IP)
+                    gate_seen = True
+                else:
                     txt2, links2 = _read_dom(page)
                     extra = parse_contacts_from_text_and_links(txt2, links2)
                     for k in ("primary_email", "whatsapp_number", "viber_number", "wechat_id"):
@@ -395,7 +399,7 @@ def scrape_alibaba_store_contacts(
             except Exception:
                 pass
             finally:
-                if orig_url and orig_url != contact_url:
+                if orig_url and orig_url != contact_url and not gate_seen:
                     try:
                         page.goto(orig_url, wait_until="domcontentloaded", timeout=25000)
                         page.wait_for_timeout(900)

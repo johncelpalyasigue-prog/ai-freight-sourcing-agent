@@ -17,6 +17,12 @@ import httpx
 from playwright.sync_api import sync_playwright
 
 from alibaba_human import connect_over_cdp_with_recovery, human_alibaba_search, human_browse_search_results
+from alibaba_ip_safety import (
+    CAPTCHA_SIGNALS,
+    apply_gate_pause_to_state,
+    classify_alibaba_gate_signal,
+    get_shared_cooldown,
+)
 from alibaba_lock import alibaba_browser_lock, current_alibaba_lock_owner
 from scraper_lock import current_scraper_lock_owner, scraper_browser_lock
 from fb_human import detect_service_modes, human_idle, human_scroll
@@ -35,11 +41,6 @@ DEFAULT_QUERIES = [
     "China to Philippines DDP air freight forwarder",
     "China to Manila sea freight LCL DDP shipping agent",
 ]
-
-CAPTCHA_SIGNALS = (
-    "slide to verify", "please slide", "security verification", "unusual traffic",
-    "verify you are human", "sign in to continue", "punish", "baxia-dialog",
-)
 
 FREIGHT_REQUIRED_CUES = (
     "freight", "logistics", "shipping", "cargo", "forward", "supply chain", "express", "transport", "air", "sea", "ddp",
@@ -88,15 +89,18 @@ def save_scraper_state(state: dict[str, Any]) -> None:
     tmp.replace(SCRAPER_STATE_FILE)
 
 
-def detect_alibaba_gate(page) -> bool:
+def detect_alibaba_gate_kind(page) -> str:
+    """Returns '' (no gate), 'slider' (CAPTCHA/rate-limit), or 'login' (sign-in wall)."""
     try:
-        u = (page.url or "").lower()
-        if any(k in u for k in ("login.alibaba", "passport.alibaba", "punish", "captcha")):
-            return True
-        txt = (page.inner_text("body") or "")[:1800].lower()
-        return any(sig in txt for sig in CAPTCHA_SIGNALS)
+        u = page.url or ""
+        txt = (page.inner_text("body") or "")[:1800]
+        return classify_alibaba_gate_signal(u, txt)
     except Exception:
-        return False
+        return ""
+
+
+def detect_alibaba_gate(page) -> bool:
+    return bool(detect_alibaba_gate_kind(page))
 
 
 _NON_FORWARDER_SELLER_CUES = (
@@ -263,6 +267,11 @@ def run_harvester(cdp_url: str, api_base: str, queries: list[str], max_leads: in
         except Exception:
             pass
 
+    cd_active, cd_until = get_shared_cooldown()
+    if cd_active:
+        log_live(f"Shared-IP Alibaba cooldown active until {cd_until} (other port hit a verification gate) — skipping harvest.")
+        return {"status": "shared_ip_cooldown", "saved": 0}
+
     client = httpx.Client(base_url=api_base, timeout=30.0, trust_env=False)
     known = set(state.get("known_keys") or [])
     try:
@@ -280,6 +289,8 @@ def run_harvester(cdp_url: str, api_base: str, queries: list[str], max_leads: in
 
     saved: list[dict[str, Any]] = []
     gate_hit = False
+    gate_kind = "slider"
+    gate_detail = "Alibaba Harvester verification gate"
     per_query_cap = max(2, (max_leads + max(1, len(queries)) - 1) // max(1, len(queries)))
 
     def _extract_cards_from_page(pg) -> list[dict[str, str]]:
@@ -340,6 +351,8 @@ def run_harvester(cdp_url: str, api_base: str, queries: list[str], max_leads: in
                 human_idle(page, 2.2, 4.0)
             if detect_alibaba_gate(page):
                 gate_hit = True
+                gate_kind = detect_alibaba_gate_kind(page) or "slider"
+                gate_detail = f"Gate during search: {q}"
                 record_flight_event(channel="alibaba", job="alibaba_harvester", event="gate_hit", detail=f"Gate during search: {q}", page=page, api_base=api_base)
                 break
 
@@ -354,6 +367,8 @@ def run_harvester(cdp_url: str, api_base: str, queries: list[str], max_leads: in
                     human_idle(page, 2.2, 3.8)
                     if detect_alibaba_gate(page):
                         gate_hit = True
+                        gate_kind = detect_alibaba_gate_kind(page) or "slider"
+                        gate_detail = f"Gate on Suppliers tab: {q}"
                         record_flight_event(channel="alibaba", job="alibaba_harvester", event="gate_hit", detail=f"Gate on Suppliers tab: {q}", page=page, api_base=api_base)
                         break
                     human_browse_search_results(page, steps=2)
@@ -440,23 +455,29 @@ def run_harvester(cdp_url: str, api_base: str, queries: list[str], max_leads: in
         reset_channel_streak("alibaba")
 
     if gate_hit:
-        pause_hours = 2 if is_dedicated_scraper else 12
-        pause_dt = (datetime.now(timezone.utc) + timedelta(hours=pause_hours)).isoformat()
-        state[pause_key] = pause_dt
+        source = "scraper" if is_dedicated_scraper else "chat"
+        port = 9224 if is_dedicated_scraper else 9223
+        info = apply_gate_pause_to_state(
+            state,
+            source=source,
+            port=port,
+            job="alibaba_harvester",
+            kind=gate_kind,
+            detail=gate_detail,
+            pause_key=pause_key,
+            alert_fn=send_telegram_alert,
+            api_base=api_base,
+        )
         _save_fn(state)
         if is_dedicated_scraper:
-            log_live(f"SCRAPER (:9224) CAPTCHA GATE HIT — paused scraper only for 2h until {pause_dt} (Chat :9223 keeps running!)")
-            send_telegram_alert(
-                api_base,
-                "Alibaba Scraper (:9224) Paused 2h — Chat (:9223) Still Running",
-                f"Alibaba Scraper (:9224) hit a slider CAPTCHA and paused until {pause_dt}. Logged-in Chat (:9223) is unaffected and still replying.",
+            log_live(
+                f"SCRAPER (:9224) GATE HIT ({gate_kind}) — paused {info['pause_hours']:g}h until {info['pause_until']}; "
+                f"shared-IP cooldown on :9223 until {info['shared_cooldown_until']}."
             )
         else:
-            log_live(f"ALIBABA VERIFICATION/LOGIN GATE HIT — paused 12h until {pause_dt}")
-            send_telegram_alert(
-                api_base,
-                "ALIBABA VERIFICATION / LOGIN NEEDED",
-                f"Alibaba Harvester (:9223) hit a login or verification screen and paused until {pause_dt}. Please verify manually in launch_alibaba_browser.bat.",
+            log_live(
+                f"ALIBABA (:9223) GATE HIT ({gate_kind}) — paused {info['pause_hours']:g}h until {info['pause_until']}; "
+                f"shared-IP cooldown on :9224 until {info['shared_cooldown_until']}."
             )
 
     client.close()

@@ -93,3 +93,16 @@ Full specification: [[Facebook Air & LCL Optimization Plan]]
   - Alibaba `:9223`: harvested `3` vetted Air + `4` vetted LCL `4.3★–4.9★` storefronts (zero FCL, zero duplicates).
   - Facebook `:9222` (`15:12 PHT`): loaded full `134` DB baseline, saved `#140 Camel Logistics Ltd`, `#141 Door 2 Door Cargo International`, `#142 Yiwu Imex Supply Chain Management Co.,Ltd`, and executed live **FB Search Posts** + **FB Ad Library** scans cleanly.
 - **Portable EXE:** `dist/FreightAgentPH/FreightAgentPH.exe` rebuilt via `build_exe.bat` (exit `0`, preserved `dist/FreightAgentPH/data/freight_agent.db`).
+
+---
+
+## 6. Shared-IP Alibaba Slider Cascade Hotfix (`scripts/alibaba_ip_safety.py`)
+
+- **Incident Root Cause:** At 4:06 PM `:9224` Pre-Vetter hit a slider CAPTCHA on `#136 Shenzhen Chengze` after pre-vetting 4 suppliers and paused only `:9224` for 2h while the alert claimed `:9223` was unaffected. At 4:08 PM `:9223` follow-up `#93` hit the same slider because both profiles share one internet IP, and `:9223` imposed a 12h channel-wide pause.
+- **New Shared-IP Gate Module (`scripts/alibaba_ip_safety.py`):**
+  - `data/alibaba_ip_gate.json` records recent gate hits and a **20-min cross-port quiet window** (`SHARED_COOLDOWN_MINUTES`) checked by every Alibaba worker (`harvester`, `prevetter`, `chatter`, `followup`, `enrich`, `watcher`) before opening a browser, so the second port never walks straight into the same slider.
+  - Graduated slider cool-downs: `2h → 4h → 6h` on scraper `:9224`, `2h → 4h → 8h` on chat `:9223`; login walls on `:9223` still pause `12h` with manual-check alert. Alerts now explicitly state the shared-IP cooldown instead of promising chat is unaffected.
+  - Added `"drag the slider"` / `"slider to verify"` / `"captcha"` to detection and split `detect_alibaba_gate_kind()` into `"slider"` vs `"login"`.
+- **Pacing & Navigation Hygiene:** Pre-vetter capped at **3 storefronts per tick** with `8–15s` shared-IP pacing; `alibaba_human.scrape_alibaba_store_contacts()` stops and stays on the gate page (no re-navigation into flagged IP); chatter/followup/enrich now skip on shared cooldown and follow-up/enrich now honor `pause_until`; `idle_worker.py` stays quiet during shared-IP cooldown.
+- **Tests:** `backend/tests/test_parallel_pipeline.py` extended to 9 tests covering shared-IP cooldown, graduated scraper/chat pauses, login-wall 12h distinction, `"drag the slider"` detection, accurate alerts, and browser-free short-circuiting of every worker during cooldown. Full suite: `79 passed` (1 pre-existing date-sensitive `requeue_unsent_alibaba` test failure from fixed Dec 7 message dates).
+- **Portable EXE:** `dist/FreightAgentPH/FreightAgentPH.exe` rebuilt via `build_exe.bat` at `17:05` with `alibaba_ip_safety` bundled (`Analysis-00.toc` verified). The separate `Desktop\Air Freight Agent Exe\FreightAgentPH` runtime copy was left untouched because the stack was not running; copy the new `dist\FreightAgentPH` folder over it before restarting the live stack.
