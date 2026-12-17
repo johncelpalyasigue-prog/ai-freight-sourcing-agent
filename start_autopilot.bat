@@ -71,8 +71,10 @@ if /I not "%CHANNEL_MODE%"=="alibaba" (
 )
 
 if /I not "%CHANNEL_MODE%"=="fb" (
-    echo [2/4] Launching dedicated Alibaba Chrome profile (CDP :9223^)...
+    echo [2/4] Launching dedicated Alibaba Chat (:9223^) + Parallel Scraper (:9224^)...
     call "%~dp0launch_alibaba_browser.bat"
+    timeout /t 2 /nobreak >nul
+    call "%~dp0launch_scraper_browser.bat"
     timeout /t 2 /nobreak >nul
 ) else (
     echo [2/4] Skipping Alibaba Chrome (Facebook-only mode^).

@@ -54,10 +54,19 @@ class EnvSettings(BaseSettings):
 
     dry_run_mode: bool = True
     automation_paused: bool = False
+    fb_enabled: bool = True
+    alibaba_enabled: bool = True
     one_shot_outreach_only: bool = True
     inbox_watcher_enabled: bool = False
     active_hours_start: int = 9
     active_hours_end: int = 20
+    wa_outreach_enabled: bool = False
+    wa_daily_limit: int = 12
+    wa_min_delay_sec: int = 90
+    wa_max_delay_sec: int = 180
+    freight_disable_warmup: bool = True
+    freight_fb_daily_cap: int = 20
+    freight_alibaba_daily_cap: int = 30
     daily_email_limit: int = 20
     max_followups: int = 2
     followup_delay_hours: int = 48

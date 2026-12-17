@@ -27,10 +27,16 @@ async def get_or_create_settings(db: AsyncSession) -> AppSettings:
             search_provider=env_settings.search_provider,
             search_api_key=env_settings.search_api_key,
             automation_paused=env_settings.automation_paused,
+            fb_enabled=env_settings.fb_enabled,
+            alibaba_enabled=env_settings.alibaba_enabled,
             one_shot_outreach_only=env_settings.one_shot_outreach_only,
             inbox_watcher_enabled=env_settings.inbox_watcher_enabled,
             active_hours_start=env_settings.active_hours_start,
             active_hours_end=env_settings.active_hours_end,
+            wa_outreach_enabled=env_settings.wa_outreach_enabled,
+            wa_daily_limit=env_settings.wa_daily_limit,
+            wa_min_delay_sec=env_settings.wa_min_delay_sec,
+            wa_max_delay_sec=env_settings.wa_max_delay_sec,
             dry_run_mode=env_settings.dry_run_mode,
             daily_email_limit=env_settings.daily_email_limit,
             max_followups=env_settings.max_followups,
@@ -44,7 +50,7 @@ async def get_or_create_settings(db: AsyncSession) -> AppSettings:
 
     # Backfill empty DB credentials from .env without overwriting user-configured UI values
     dirty = False
-    for attr in ("llm_api_key", "llm_base_url", "llm_model", "telegram_bot_token", "telegram_chat_id"):
+    for attr in ("llm_api_key", "llm_base_url", "llm_model", "telegram_bot_token", "telegram_chat_id", "email_address", "email_password"):
         cur = (getattr(settings, attr, None) or "").strip()
         env_val = (getattr(env_settings, attr, None) or "").strip()
         if not cur and env_val:
