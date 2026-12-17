@@ -21,7 +21,7 @@ import { WaybillStrip } from "../components/WaybillStrip";
 
 export const LiveBrowserPage: React.FC = () => {
   const qc = useQueryClient();
-  const [browserMode, setBrowserMode] = useState<"facebook" | "alibaba">("facebook");
+  const [browserMode, setBrowserMode] = useState<"facebook" | "alibaba" | "scraper">("facebook");
   const [cdpPort, setCdpPort] = useState(9222);
   const [selectedTabId, setSelectedTabId] = useState<string>("");
   const [streaming, setStreaming] = useState(true);
@@ -31,9 +31,9 @@ export const LiveBrowserPage: React.FC = () => {
   const [runNotice, setRunNotice] = useState<string | null>(null);
   const [fbLiveSend, setFbLiveSend] = useState(false);
 
-  const switchBrowserMode = (mode: "facebook" | "alibaba") => {
+  const switchBrowserMode = (mode: "facebook" | "alibaba" | "scraper") => {
     setBrowserMode(mode);
-    setCdpPort(mode === "alibaba" ? 9223 : 9222);
+    setCdpPort(mode === "scraper" ? 9224 : mode === "alibaba" ? 9223 : 9222);
     setSelectedTabId("");
     setImgError(false);
     setStreamKey(Date.now());
@@ -69,8 +69,26 @@ export const LiveBrowserPage: React.FC = () => {
     refetchInterval: 15000,
   });
 
+  const { data: pipelineStatus, refetch: refetchPipeline } = useQuery({
+    queryKey: ["pipeline-status"],
+    queryFn: api.getPipelineStatus,
+    refetchInterval: 4000,
+  });
+
+  const triggerPrevetter = useMutation({
+    mutationFn: () => api.triggerPrevetter({ max_prep: 5, cdp_port: 9224, live: true }),
+    onSuccess: () => {
+      setRunNotice("Parallel Alibaba Pre-Vetter (:9224) started — refilling Ready-to-Chat buffer while :9223 chats!");
+      qc.invalidateQueries({ queryKey: ["pipeline-status"] });
+      qc.invalidateQueries({ queryKey: ["alibaba-live"] });
+      setTimeout(() => setRunNotice(null), 6000);
+    },
+    onError: (e: Error) => setRunNotice(`Pre-Vetter error: ${e.message}`),
+  });
+
+  const scheduleChannel = browserMode === "scraper" ? "alibaba" : browserMode;
   const channelSchedule = (scheduleData?.jobs ?? []).filter(
-    (j) => j.enabled && (j.channel === browserMode || j.name === "freight-daily-learning")
+    (j) => j.enabled && (j.channel === scheduleChannel || j.name === "freight-daily-learning")
   );
 
   const formatCountdown = (mins?: number | null) => {
@@ -83,20 +101,22 @@ export const LiveBrowserPage: React.FC = () => {
   };
 
   const activeLiveLog =
-    browserMode === "alibaba" ? alibabaLiveActivity?.live_log : liveActivity?.live_log;
+    browserMode === "alibaba" || browserMode === "scraper"
+      ? alibabaLiveActivity?.live_log
+      : liveActivity?.live_log;
 
   const launchHarvester = useMutation({
     mutationFn: () =>
-      browserMode === "alibaba"
-        ? api.triggerAlibabaHarvester({ max_leads: 8, live: fbLiveSend, cdp_port: cdpPort })
+      browserMode === "alibaba" || browserMode === "scraper"
+        ? api.triggerAlibabaHarvester({ max_leads: 8, live: fbLiveSend, cdp_port: 9224 })
         : api.triggerFbHarvester({ max_leads: 10, live: fbLiveSend, cdp_port: cdpPort }),
     onSuccess: () => {
       setRunNotice(
-        browserMode === "alibaba"
-          ? "1/3 Alibaba Supplier Harvester (:9223) started. Verified leads will stream into Comparison Matrix."
+        browserMode === "alibaba" || browserMode === "scraper"
+          ? "1/3 Alibaba Parallel Harvester (:9224) started — Chat :9223 stays unblocked!"
           : "1/3 FB Group Harvester (:9222) started. Leads will stream into Comparison Matrix."
       );
-      qc.invalidateQueries({ queryKey: [browserMode === "alibaba" ? "alibaba-live" : "fb-subagent-live"] });
+      qc.invalidateQueries({ queryKey: [browserMode === "facebook" ? "fb-subagent-live" : "alibaba-live"] });
       setTimeout(() => setRunNotice(null), 6000);
     },
     onError: (e: Error) => setRunNotice(`Harvester error: ${e.message}`),
@@ -181,7 +201,15 @@ export const LiveBrowserPage: React.FC = () => {
                 browserMode === "alibaba" ? "bg-harbor text-white" : "text-ink-muted hover:text-hull"
               }`}
             >
-              ALIBABA :9223
+              ALIBABA CHAT :9223
+            </button>
+            <button
+              onClick={() => switchBrowserMode("scraper")}
+              className={`min-h-[32px] rounded-sm px-3 py-1 transition ${
+                browserMode === "scraper" ? "bg-[#0F766E] text-white" : "text-ink-muted hover:text-hull"
+              }`}
+            >
+              SCRAPER :9224
             </button>
           </div>
 
@@ -197,11 +225,96 @@ export const LiveBrowserPage: React.FC = () => {
         </div>
       </div>
 
+      {/* Parallel Alibaba Pipeline Status Bar (:9224 Scraper <-> READY_TO_CHAT <-> :9223 Chat) */}
+      {pipelineStatus && (
+        <section className="manifest-panel flex flex-wrap items-center justify-between gap-3 px-4 py-3">
+          <div className="flex flex-wrap items-center gap-3 text-xs">
+            <div className="flex items-center gap-1.5 font-mono">
+              <span
+                className={`h-2 w-2 rounded-full ${
+                  pipelineStatus.scraper_cdp_ok ? "bg-[#157347]" : "bg-[#B42318]"
+                }`}
+              />
+              <span className="font-semibold text-hull">SCRAPER :9224</span>
+              <span className="text-ink-muted">
+                {pipelineStatus.scraper_pause_until
+                  ? "PAUSED (CAPTCHA)"
+                  : pipelineStatus.scraper_owner?.job
+                    ? `BUSY (${pipelineStatus.scraper_owner.job})`
+                    : pipelineStatus.scraper_cdp_ok
+                      ? "READY"
+                      : "OFFLINE"}
+              </span>
+            </div>
+
+            <span className="text-rule">|</span>
+
+            <div className="flex items-center gap-2 font-mono">
+              <span className="font-semibold text-hull">READY-TO-CHAT QUEUE:</span>
+              <span
+                className={`rounded-sm px-2 py-0.5 text-[11px] font-bold ${
+                  pipelineStatus.needs_refill
+                    ? "bg-[#FEF3C7] text-[#B45309]"
+                    : "bg-[#ECF7F1] text-[#157347]"
+                }`}
+              >
+                {pipelineStatus.alibaba_ready_to_chat_count} / {pipelineStatus.buffer_min}–{pipelineStatus.buffer_max}
+              </span>
+              <span className="text-[11px] text-ink-muted">
+                (Air {pipelineStatus.alibaba_ready_air_count} · LCL {pipelineStatus.alibaba_ready_lcl_count} · Unvetted {pipelineStatus.alibaba_unvetted_count})
+              </span>
+            </div>
+
+            <span className="text-rule">|</span>
+
+            <div className="flex items-center gap-1.5 font-mono">
+              <span
+                className={`h-2 w-2 rounded-full ${
+                  pipelineStatus.alibaba_cdp_ok ? "bg-[#157347]" : "bg-[#B42318]"
+                }`}
+              />
+              <span className="font-semibold text-hull">CHAT :9223</span>
+              <span className="text-ink-muted">
+                {pipelineStatus.alibaba_chat_owner?.job
+                  ? `BUSY (${pipelineStatus.alibaba_chat_owner.job})`
+                  : pipelineStatus.alibaba_cdp_ok
+                    ? "READY"
+                    : "OFFLINE"}
+              </span>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2">
+            <button
+              onClick={() => triggerPrevetter.mutate()}
+              disabled={!pipelineStatus.scraper_cdp_ok || triggerPrevetter.isPending}
+              className="manifest-btn-primary text-xs"
+            >
+              <RefreshCw className={`h-3.5 w-3.5 ${triggerPrevetter.isPending ? "animate-spin" : ""}`} />
+              Refill Ready Queue Now
+            </button>
+            <button
+              onClick={() => refetchPipeline()}
+              className="manifest-btn-secondary px-2.5 text-xs"
+              title="Refresh pipeline status"
+            >
+              <RefreshCw className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        </section>
+      )}
+
       {/* Controls Strip */}
       <section className="manifest-panel overflow-hidden">
         <WaybillStrip
           index="WB-03"
-          origin={browserMode === "alibaba" ? "ALIBABA :9223" : "FACEBOOK :9222"}
+          origin={
+            browserMode === "scraper"
+              ? "SCRAPER :9224"
+              : browserMode === "alibaba"
+                ? "ALIBABA :9223"
+                : "FACEBOOK :9222"
+          }
           destination="CDP STREAM"
           modeTag={fbLiveSend ? "LIVE SEND ON" : "DRY-RUN"}
           rightMeta={<span>QUALITY {quality}%</span>}

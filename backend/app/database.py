@@ -55,6 +55,10 @@ async def init_db() -> None:
                 ("wa_status", "ALTER TABLE forwarders ADD COLUMN wa_status VARCHAR(40)"),
                 ("wa_sent_number", "ALTER TABLE forwarders ADD COLUMN wa_sent_number VARCHAR(64)"),
                 ("wa_last_checked_at", "ALTER TABLE forwarders ADD COLUMN wa_last_checked_at DATETIME"),
+                ("ready_to_chat", "ALTER TABLE forwarders ADD COLUMN ready_to_chat BOOLEAN DEFAULT 0"),
+                ("pre_drafted_opener", "ALTER TABLE forwarders ADD COLUMN pre_drafted_opener TEXT"),
+                ("pre_vetted_at", "ALTER TABLE forwarders ADD COLUMN pre_vetted_at DATETIME"),
+                ("chat_button_verified", "ALTER TABLE forwarders ADD COLUMN chat_button_verified BOOLEAN"),
             ]
             for col_name, ddl in migrations:
                 if col_name not in existing_cols:

@@ -18,6 +18,7 @@ from playwright.sync_api import sync_playwright
 
 from alibaba_human import connect_over_cdp_with_recovery, human_alibaba_search, human_browse_search_results
 from alibaba_lock import alibaba_browser_lock, current_alibaba_lock_owner
+from scraper_lock import current_scraper_lock_owner, scraper_browser_lock
 from fb_human import detect_service_modes, human_idle, human_scroll
 from fb_contacts import parse_contacts_from_text_and_links
 from fb_safety import is_automation_paused, is_junk_company_name, send_telegram_alert
@@ -27,6 +28,7 @@ from runtime_paths import APP_ROOT, DATA_DIR
 
 ROOT = APP_ROOT
 STATE_FILE = DATA_DIR / "alibaba_freight_state.json"
+SCRAPER_STATE_FILE = DATA_DIR / "alibaba_scraper_state.json"
 LIVE_LOG_FILE = DATA_DIR / "alibaba_live.log"
 
 DEFAULT_QUERIES = [
@@ -67,6 +69,23 @@ def save_state(state: dict[str, Any]) -> None:
     tmp = STATE_FILE.with_suffix(".tmp")
     tmp.write_text(json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8")
     tmp.replace(STATE_FILE)
+
+
+def load_scraper_state() -> dict[str, Any]:
+    """Isolated state file for Scraper Chrome (:9224) — NEVER overwrites :9223 chat state."""
+    if SCRAPER_STATE_FILE.exists():
+        try:
+            return json.loads(SCRAPER_STATE_FILE.read_text(encoding="utf-8"))
+        except Exception:
+            pass
+    return {"known_keys": [], "scraper_pause_until": None, "recent_ai_queries": []}
+
+
+def save_scraper_state(state: dict[str, Any]) -> None:
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    tmp = SCRAPER_STATE_FILE.with_suffix(".tmp")
+    tmp.write_text(json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8")
+    tmp.replace(SCRAPER_STATE_FILE)
 
 
 def detect_alibaba_gate(page) -> bool:
@@ -232,11 +251,14 @@ def run_harvester(cdp_url: str, api_base: str, queries: list[str], max_leads: in
         log_live(f"Global Pause active ({p_src}). Skipping Alibaba harvest.")
         return {"status": "paused_global", "saved": 0}
 
-    state = load_state()
-    if state.get("pause_until"):
+    is_dedicated_scraper = ":9224" in (cdp_url or "")
+    state = load_scraper_state() if is_dedicated_scraper else load_state()
+    _save_fn = save_scraper_state if is_dedicated_scraper else save_state
+    pause_key = "scraper_pause_until" if is_dedicated_scraper else "pause_until"
+    if state.get(pause_key):
         try:
-            if datetime.now(timezone.utc) < datetime.fromisoformat(state["pause_until"]):
-                log_live(f"Alibaba paused until {state['pause_until']} (prior verification gate).")
+            if datetime.now(timezone.utc) < datetime.fromisoformat(state[pause_key]):
+                log_live(f"Alibaba {'Scraper (:9224)' if is_dedicated_scraper else 'Harvester'} paused until {state[pause_key]} (prior verification gate).")
                 return {"status": "paused_gate", "saved": 0}
         except Exception:
             pass
@@ -405,7 +427,7 @@ def run_harvester(cdp_url: str, api_base: str, queries: list[str], max_leads: in
                         if shop_key:
                             known.add(shop_key)
                         state["known_keys"] = sorted(known)[-800:]
-                        save_state(state)
+                        _save_fn(state)
                         log_live(f"  [SAVED ALIBABA #{fid}] {cname} | {trust['tag']} | modes={modes}")
                         saved.append({"id": fid, "company_name": cname, "url": curl, "trust": trust["tag"], "modes": modes})
                         q_saved += 1
@@ -418,15 +440,24 @@ def run_harvester(cdp_url: str, api_base: str, queries: list[str], max_leads: in
         reset_channel_streak("alibaba")
 
     if gate_hit:
-        pause_dt = (datetime.now(timezone.utc) + timedelta(hours=12)).isoformat()
-        state["pause_until"] = pause_dt
-        save_state(state)
-        log_live(f"ALIBABA VERIFICATION/LOGIN GATE HIT — paused 12h until {pause_dt}")
-        send_telegram_alert(
-            api_base,
-            "ALIBABA VERIFICATION / LOGIN NEEDED",
-            f"Alibaba Harvester (:9223) hit a login or verification screen and paused until {pause_dt}. Please verify manually in launch_alibaba_browser.bat.",
-        )
+        pause_hours = 2 if is_dedicated_scraper else 12
+        pause_dt = (datetime.now(timezone.utc) + timedelta(hours=pause_hours)).isoformat()
+        state[pause_key] = pause_dt
+        _save_fn(state)
+        if is_dedicated_scraper:
+            log_live(f"SCRAPER (:9224) CAPTCHA GATE HIT — paused scraper only for 2h until {pause_dt} (Chat :9223 keeps running!)")
+            send_telegram_alert(
+                api_base,
+                "Alibaba Scraper (:9224) Paused 2h — Chat (:9223) Still Running",
+                f"Alibaba Scraper (:9224) hit a slider CAPTCHA and paused until {pause_dt}. Logged-in Chat (:9223) is unaffected and still replying.",
+            )
+        else:
+            log_live(f"ALIBABA VERIFICATION/LOGIN GATE HIT — paused 12h until {pause_dt}")
+            send_telegram_alert(
+                api_base,
+                "ALIBABA VERIFICATION / LOGIN NEEDED",
+                f"Alibaba Harvester (:9223) hit a login or verification screen and paused until {pause_dt}. Please verify manually in launch_alibaba_browser.bat.",
+            )
 
     client.close()
     log_live(f"Alibaba Harvester finished: {len(saved)} leads ({'dry-run' if dry_run else 'live'}).")
@@ -434,22 +465,25 @@ def run_harvester(cdp_url: str, api_base: str, queries: list[str], max_leads: in
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Dual-Browser Alibaba Freight Forwarder Harvester (:9223)")
-    parser.add_argument("--cdp", default="http://127.0.0.1:9223")
+    parser = argparse.ArgumentParser(description="Dedicated Alibaba Freight Forwarder Harvester (:9224 or :9223)")
+    parser.add_argument("--cdp", default="http://127.0.0.1:9224")
     parser.add_argument("--api", default="http://127.0.0.1:8000")
     parser.add_argument("--queries", nargs="*", default=None)
     parser.add_argument("--max-leads", type=int, default=8)
     parser.add_argument("--live", action="store_true", help="Save discovered Alibaba suppliers into SQLite")
     args = parser.parse_args()
 
-    with alibaba_browser_lock("alibaba_harvester", wait_seconds=10) as acquired:
+    use_scraper_lock = ":9224" in (args.cdp or "")
+    lock_ctx = scraper_browser_lock("alibaba_harvester", wait_seconds=10) if use_scraper_lock else alibaba_browser_lock("alibaba_harvester", wait_seconds=10)
+    with lock_ctx as acquired:
         if not acquired:
-            owner = current_alibaba_lock_owner() or {}
-            log_live(f"Skipped: Alibaba Chrome (:9223) is busy with '{owner.get('job')}'.")
+            owner = (current_scraper_lock_owner() if use_scraper_lock else current_alibaba_lock_owner()) or {}
+            port_lbl = ":9224" if use_scraper_lock else ":9223"
+            log_live(f"Skipped: Alibaba Chrome ({port_lbl}) is busy with '{owner.get('job')}'.")
             return
         queries = args.queries
         if not queries:
-            st = load_state()
+            st = load_scraper_state() if use_scraper_lock else load_state()
             recent_q = list(st.get("recent_ai_queries") or [])[-8:]
             ai_queries: list[str] = []
             try:
@@ -467,7 +501,7 @@ def main() -> None:
                 log_live(f"[AI-STRATEGIST] Unavailable ({exc}) — using default Alibaba queries.")
             queries = ai_queries or list(DEFAULT_QUERIES)
             st["recent_ai_queries"] = (recent_q + queries)[-10:]
-            save_state(st)
+            (save_scraper_state if use_scraper_lock else save_state)(st)
         run_harvester(args.cdp, args.api, queries, args.max_leads, dry_run=not args.live)
 
 

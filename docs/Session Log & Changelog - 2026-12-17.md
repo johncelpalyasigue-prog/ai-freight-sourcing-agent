@@ -1,0 +1,95 @@
+---
+title: Session Log & Changelog - 2026-12-17
+date: 2026-12-17
+tags:
+  - freight-agent
+  - changelog
+  - alibaba
+  - facebook
+  - whatsapp
+  - viber
+  - excel
+  - flight-recorder
+  - portable-exe
+status: completed
+---
+
+# Session Log & Changelog — 2026-12-17
+
+Back to [[How It Works]] · Related: [[Alibaba Air & LCL Optimization Plan]] · [[Facebook Air & LCL Optimization Plan]] · [[Flight Recorder Log]] · [[Discovery & Outreach Workflow]] · [[State Machine & Scoring Rules]] · [[Learned Playbook]]
+
+> [!success] Release Commit (`81d023a`) — Pushed to `airfreight/feat/channel-mode-inspection-7k-target`
+> - **Repository:** `https://github.com/homecartelmarketing-lgtm/AirFreight-Agent-.git` (`47 files changed`, `+5,249 / -646`)
+> - **Automated Tests:** **`49/49` pytest tests** + `scripts/test_outbound_gates.py` **100% PASS**
+> - **Portable Build:** Fresh `dist/FreightAgentPH/FreightAgentPH.exe` built with preserved SQLite DB (`data/freight_agent.db`)
+> - **Live Stack Running:** FB Chrome `:9222` (`200`) + Alibaba Chrome `:9223` (`200`) + Dashboard `http://127.0.0.1:8000` + Immediate Autopilot Scheduler (`cloud_scheduler.py --channel both`, `Asia/Manila` PHT)
+
+---
+
+## 1. WhatsApp Web One-Shot Outreach, Full Viber Capture & Executive 4-Tab Excel
+
+- **WhatsApp Web Automation (`scripts/wa_chatter.py`, `scripts/wa_lock.py`):**
+  - Isolated Chrome profile (`data/wa_chrome_profile`), QR scan/status endpoint (`/api/discovery/wa-status`), settings toggle (`wa_outreach_enabled`, daily cap, pause/resume), and one-shot Air+LCL DDP outreach.
+- **Full Viber & Phone Capture (`scripts/fb_contacts.py`, `backend/app/services/discovery.py`):**
+  - Extracts `viber://` (including URL-encoded `%2B` hex characters), `wa.me`, `api.whatsapp.com`, `l.facebook.com` redirect unwrapping, `tel:`, PH (`+63`/`09xx`), CN (`+86`), WeChat, and Email across FB Pages, Alibaba storefronts, and websites.
+  - Backfilled existing DB records via `scripts/backfill_contacts_and_urls.py`.
+- **Deterministic Facebook Outreach Proof (`scripts/fb_auto_chatter.py`, `backend/app/models.py`):**
+  - Replaced guessing with live DOM classification (`SENT_VERIFIED`, `NO_MESSAGE_BUTTON`, `NON_FRIEND_RESTRICTED`, `PAGE_UNAVAILABLE`, `ALREADY_IN_MESSENGER`, `DUPLICATE_SKIPPED`, `NON_FREIGHT_REJECTED`, `STALE_INACTIVE_PAGE`, `DEAD_FB_ACCOUNT`) plus proof PNG screenshots (`data/fb_runs/fb_proof_<id>.png`).
+- **Redesigned Executive 4-Tab Excel Export (`backend/app/services/exporter.py`):**
+  1. `Executive Overview` (live KPI Excel formulas & channel breakdown)
+  2. `Active Forwarder Comparison` (color-grouped section banners, clickable FB/Alibaba/WA/Viber links, Air + LCL quotes, compliance flags)
+  3. `Contacts Ready (WA & Viber)` (direct `wa.me` & `viber://` action links for manual team)
+  4. `Excluded or Disqualified` (clean audit sheet)
+
+---
+
+## 2. Immediate Minute-Based Autopilot & Live PHT Schedule Fix
+
+- **Immediate Execution + Zero Warmup (`scripts/cloud_scheduler.py`, `scripts/idle_worker.py`, `start_autopilot.bat`):**
+  - Harvesters run immediately on startup (`+3s`/`+5s`), then every **`20 mins`**; Inbox Watchers every **`3 mins`**; Auto-Chatters every **`10 mins`**; WhatsApp Web every **`20 mins`**; Watchdog every **`15 mins`**.
+  - Enabled live two-way inbox replies (`automation_paused=0`, `inbox_watcher_enabled=1`, `one_shot_outreach_only=0`) and removed idle warmup wait (`FREIGHT_DISABLE_WARMUP=1`).
+- **Dashboard & Status PHT Timezone Fix (`backend/app/api/discovery.py`, `scripts/quick_status.py`):**
+  - Fixed `/api/discovery/hermes-schedule` reading stale non-PHT Hermes `cron/jobs.json` instead of live `data/cloud_schedule.json`; all timestamps now format explicitly in `ZoneInfo("Asia/Manila")` (`PHT`).
+
+---
+
+## 3. Human-Grade Alibaba Air & LCL Agent + 24/7 Flight Recorder
+
+Full specification: [[Alibaba Air & LCL Optimization Plan]]
+
+- **Human-Grade Discovery & Vetting (`scripts/alibaba_harvester.py`, `backend/app/services/sourcing_strategist.py`):**
+  - Canonical `<shop>.en.alibaba.com` dedupe, **Suppliers tab + Products tab** search, **50/50 Air Freight + LCL** quota split (FCL stripped), Full Human Vetting (`Verified Supplier`, `Trade Assurance`, `>= 2 yrs`, `>= 4.2★`, `<= 4h response`, China hubs), and `limit=1000`.
+- **Deep Storefront Scraping & `#89` Loop Fix (`scripts/alibaba_human.py`, `scripts/alibaba_chatter.py`):**
+  - Scrapes both `company_profile.html` and `/contactinfo.html` for WA/Viber/Phone/WeChat/Email on every visit; expanded `Chat now` selectors + storefront root fallback + `18s` OneTalk hydration + `skipped_unreachable_ids` loop guard.
+- **Image-Only Rate Card OCR Fix + Pre-Send AI Critic + Telegram Mirror (`scripts/alibaba_watcher.py`, `backend/app/services/chat_reviewer.py`, `backend/app/api/forwarders.py`):**
+  - Fixed dropped image-only rate cards (`hasLargeMedia`), added `POST /api/forwarders/{id}/review-draft` 2nd-pass Pre-Send AI Critic with Auto-Hold, Real-Time Telegram Mirror (`Supplier -> Bot`), and end-of-tick unread scan summary.
+- **24/7 Chrome Flight Recorder & Custom `/freight-doctor` Skill (`scripts/flight_recorder.py`, `C:\Users\User\.agents\skills\freight-doctor\SKILL.md`):**
+  - Auto-captures failure PNG screenshots + `data/debug_shots/flight_recorder.jsonl` (7-day auto-prune), fires Telegram critical alert on `>= 3` consecutive errors or login/CAPTCHA/QR gates, appends daily health summaries to [[Flight Recorder Log]], and powers the custom 6-point `/freight-doctor` diagnostic skill.
+
+---
+
+## 4. Human-Grade Facebook Air & LCL Agent (Full Parity)
+
+Full specification: [[Facebook Air & LCL Optimization Plan]]
+
+- **Live FB Account Health Verified (`:9222`):** `facebook.com/account_status/` = **"Your account looks good!"** (zero restrictions, healthy Messenger composer).
+- **4-Source Air + LCL Discovery & Strict Vetting (`scripts/fb_group_harvester.py`, `scripts/fb_human.py`, `scripts/fb_safety.py`):**
+  - Searches **Freight-only FB Groups** + **Business Pages** + **FB Search Posts (`search/posts`)** + **FB Ad Library (`ads/library` active PH ads)**.
+  - Fixed loose `"air"` substring bug (blocks duty-free/airport/travel/sewing/expat pages & groups; disqualified `#109` Guangzhou Airport Duty Free store), stripped FCL, added dead-page vetting (`>90 days`), and raised API baseline to `limit=1000`.
+- **Deep Contact/Rate Capture + Automatic WhatsApp Handoff (`scripts/fb_contacts.py`, `scripts/fb_auto_chatter.py`):**
+  - Captures `Send WhatsApp` CTA, Viber, Phone, Email, WeChat, and **posted Air/kg or LCL/CBM rates** from Intro + About + top 3 posts (auto-parsed via `/paste-reply`).
+  - Permanently disabled public post comment spam; routes `NO_MESSAGE_BUTTON` / `NON_FRIEND_RESTRICTED` pages with WA numbers straight to the WhatsApp Web queue.
+- **Messenger Chat Parity, AI Critic & Zero-Loop Hygiene (`scripts/fb_messenger_watcher.py`, `backend/app/services/llm_client.py`):**
+  - Smart **PH-Taglish vs CN-English** tone + Pro-Buyer Air+LCL DDP checklist, inbound WA/Viber extraction, **2nd-Pass Pre-Send AI Critic + Auto-Hold + Real-Time Telegram Mirror**, and end-of-tick scan summary.
+  - Permanently retires `#84` duplicate loops (`DUPLICATE_SKIPPED`), non-PH lookalikes (`DISQUALIFIED_HARD`), and dead `"Facebook user"` threads (2-strike → `DEAD_FB_ACCOUNT`).
+  - Removed `12–18s` warmup browse delay, wired **24/7 Flight Recorder** across FB Harvester/Chatter/Watcher, and set safe FB daily cap to **20 new DMs/day**.
+
+---
+
+## 5. Verification Proofs
+
+- **Unit & Regression Tests:** `backend/tests/test_facebook_optimization.py`, `test_alibaba_optimization.py`, `test_whatsapp_outreach.py`, `test_full_polish.py`, `test_one_shot_mode.py`, `test_batch1_batch2.py`, `test_agent_pipeline.py`, `test_fb_safety.py`, `test_message_diversity.py` → **`49 passed in 6.91s`** + `scripts/test_outbound_gates.py` **PASS**.
+- **Live Harvest Verification:**
+  - Alibaba `:9223`: harvested `3` vetted Air + `4` vetted LCL `4.3★–4.9★` storefronts (zero FCL, zero duplicates).
+  - Facebook `:9222` (`15:12 PHT`): loaded full `134` DB baseline, saved `#140 Camel Logistics Ltd`, `#141 Door 2 Door Cargo International`, `#142 Yiwu Imex Supply Chain Management Co.,Ltd`, and executed live **FB Search Posts** + **FB Ad Library** scans cleanly.
+- **Portable EXE:** `dist/FreightAgentPH/FreightAgentPH.exe` rebuilt via `build_exe.bat` (exit `0`, preserved `dist/FreightAgentPH/data/freight_agent.db`).

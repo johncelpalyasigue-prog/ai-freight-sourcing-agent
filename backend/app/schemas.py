@@ -174,6 +174,9 @@ class ForwarderUpdate(BaseModel):
     fb_outreach_reason: str | None = None
     wa_status: str | None = None
     wa_sent_number: str | None = None
+    ready_to_chat: bool | None = None
+    pre_drafted_opener: str | None = None
+    chat_button_verified: bool | None = None
     service_modes: str | None = None
     fb_verified_freight: bool | None = None
     nudge_count: int | None = None
@@ -219,6 +222,10 @@ class ForwarderOut(BaseModel):
     wa_status: str | None = None
     wa_sent_number: str | None = None
     wa_last_checked_at: datetime | None = None
+    ready_to_chat: bool = False
+    pre_drafted_opener: str | None = None
+    pre_vetted_at: datetime | None = None
+    chat_button_verified: bool | None = None
     platform: str = "Manual"
     service_modes: str | None = None
     fb_verified_freight: bool | None = None

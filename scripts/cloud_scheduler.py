@@ -239,12 +239,21 @@ def make_jobs(scheduler: BackgroundScheduler) -> None:
             return
         res = _run_cmd(
             "freight-alibaba-harvest",
-            build_worker_cmd("alibaba_harvester.py", "--cdp", "http://127.0.0.1:9223", "--api", API_BASE, "--max-leads", "8", "--live"),
+            build_worker_cmd("alibaba_harvester.py", "--cdp", "http://127.0.0.1:9224", "--api", API_BASE, "--max-leads", "8", "--live"),
             scheduler,
         )
         saved = re.findall(r"\[SAVED ALIBABA #\d+\]\s*([^|]+)", res.stdout or "")
         if saved:
-            _send_tg(f"Alibaba Search: nakahanap ng {len(saved)} bagong forwarders:\n" + "\n".join(f"• {n.strip()}" for n in saved[:8]))
+            _send_tg(f"Alibaba Search (:9224): nakahanap ng {len(saved)} bagong forwarders:\n" + "\n".join(f"• {n.strip()}" for n in saved[:8]))
+
+    def ali_prevetter():
+        if _skip_if_channel_paused("alibaba", "freight-alibaba-prevetter"):
+            return
+        _run_cmd(
+            "freight-alibaba-prevetter",
+            build_worker_cmd("alibaba_prevetter.py", "--cdp", "http://127.0.0.1:9224", "--api", API_BASE, "--max-prep", "5", "--live"),
+            scheduler,
+        )
 
     def ali_autochat():
         if _skip_if_channel_paused("alibaba", "freight-alibaba-autochat"):
@@ -321,6 +330,13 @@ def make_jobs(scheduler: BackgroundScheduler) -> None:
         id="freight-alibaba-harvest",
         max_instances=1,
         **({"next_run_time": now_tz + timedelta(seconds=5)} if in_active_hours else {}),
+    )
+    scheduler.add_job(
+        ali_prevetter,
+        IntervalTrigger(minutes=10, timezone=TZ),
+        id="freight-alibaba-prevetter",
+        max_instances=1,
+        **({"next_run_time": now_tz + timedelta(seconds=18)} if in_active_hours else {}),
     )
     scheduler.add_job(
         fb_watcher,

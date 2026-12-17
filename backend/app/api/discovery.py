@@ -17,7 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.api.serializers import serialize_discovery_job
 from app.config import DATA_DIR, IS_FROZEN, ROOT_DIR, build_worker_cmd
 from app.database import get_db
-from app.models import DiscoveryJob, Forwarder
+from app.models import DiscoveryJob, Forwarder, ForwarderState
 from app.schemas import DiscoveryJobOut, DiscoveryRunRequest
 from app.services.bootstrap import get_or_create_active_campaign, get_or_create_settings
 from app.services.discovery import (
@@ -417,14 +417,19 @@ _HERMES_JOB_META: dict[str, dict[str, str]] = {
         "cadence": "Every 3 mins (checks & replies immediately)",
     },
     "freight-alibaba-harvest": {
-        "label": "Alibaba Harvester (Maghanap ng Bagong Suppliers)",
+        "label": "Alibaba Harvester (:9224 Parallel Scraper)",
         "channel": "alibaba",
-        "cadence": "Runs immediately on start + every 20 mins (Air + LCL)",
+        "cadence": "Runs immediately on start + every 20 mins on :9224 (Air + LCL)",
+    },
+    "freight-alibaba-prevetter": {
+        "label": "Alibaba Pre-Vetter (:9224 Ready-to-Chat Buffer)",
+        "channel": "alibaba",
+        "cadence": "Every 10 mins on :9224 (keeps 10–30 Ready-to-Chat leads pre-drafted)",
     },
     "freight-alibaba-autochat": {
-        "label": "Alibaba Auto-Chat (Profile Read + Mag-message)",
+        "label": "Alibaba Auto-Chat (:9223 Fast-Path DM)",
         "channel": "alibaba",
-        "cadence": "Every 10 mins (max 3/run, no warmup)",
+        "cadence": "Every 10 mins on :9223 (instant open & send from Ready queue)",
     },
     "freight-alibaba-watcher": {
         "label": "Alibaba Inbox Watcher (Auto-Reply + Idle Chat)",
@@ -613,6 +618,130 @@ async def trigger_alibaba_watcher(
     env = {**os.environ, "NO_PROXY": "127.0.0.1,localhost"}
     subprocess.Popen(cmd, cwd=str(ROOT_DIR), env=env)
     return {"started": True, "max_replies": max_replies, "live": live, "cdp_port": cdp_port}
+
+
+def _read_lock_owner(lock_filename: str) -> dict[str, Any] | None:
+    p = DATA_DIR / lock_filename
+    if not p.exists():
+        return None
+    try:
+        info = json.loads(p.read_text(encoding="utf-8"))
+        return {"job": info.get("job"), "pid": info.get("pid"), "started_at": info.get("started_at")}
+    except Exception:
+        return None
+
+
+async def _cdp_port_alive(port: int) -> bool:
+    try:
+        async with httpx.AsyncClient(timeout=1.5, trust_env=False) as client:
+            r = await client.get(f"http://127.0.0.1:{port}/json/version")
+            return r.status_code == 200
+    except Exception:
+        return False
+
+
+@router.get("/pipeline-status")
+async def get_parallel_pipeline_status(db: AsyncSession = Depends(get_db)):
+    """Live parallel Alibaba Scraper (:9224) + Ready-to-Chat Queue + Chat (:9223) + FB (:9222) status."""
+    res = await db.execute(select(Forwarder))
+    all_fwds = list(res.scalars().all())
+
+    excluded_states = {
+        ForwarderState.COMPLETE_QUALIFIED,
+        ForwarderState.COMPLETE_FLAGGED,
+        ForwarderState.DISQUALIFIED_HARD,
+        "DISQUALIFIED",
+    }
+    ali_ready = 0
+    ali_ready_air = 0
+    ali_ready_lcl = 0
+    ali_unvetted = 0
+    fb_uncontacted = 0
+
+    for f in all_fwds:
+        if f.state in excluded_states or f.last_contacted_at is not None:
+            continue
+        wurl = (f.website_url or "").lower()
+        src = (f.source or "").lower()
+        is_ali = "alibaba.com" in wurl or "alibaba" in src
+        if is_ali:
+            if getattr(f, "chat_button_verified", None) is False:
+                continue
+            if getattr(f, "ready_to_chat", False):
+                ali_ready += 1
+                modes = (f.service_modes or "").lower()
+                if "air" in modes:
+                    ali_ready_air += 1
+                if "lcl" in modes or "sea" in modes or not modes:
+                    ali_ready_lcl += 1
+            else:
+                ali_unvetted += 1
+        elif "facebook.com" in wurl and f.fb_verified_freight is not False:
+            fb_uncontacted += 1
+
+    scraper_ok, ali_ok, fb_ok = await asyncio.gather(
+        _cdp_port_alive(9224),
+        _cdp_port_alive(9223),
+        _cdp_port_alive(9222),
+    )
+
+    scraper_pause_until = None
+    scr_state_path = DATA_DIR / "alibaba_scraper_state.json"
+    if scr_state_path.exists():
+        try:
+            sdata = json.loads(scr_state_path.read_text(encoding="utf-8"))
+            pu = sdata.get("scraper_pause_until")
+            if pu and datetime.now(timezone.utc) < datetime.fromisoformat(pu):
+                scraper_pause_until = pu
+        except Exception:
+            pass
+
+    buffer_min = 10
+    buffer_max = 30
+    return {
+        "scraper_cdp_ok": scraper_ok,
+        "alibaba_cdp_ok": ali_ok,
+        "fb_cdp_ok": fb_ok,
+        "alibaba_ready_to_chat_count": ali_ready,
+        "alibaba_ready_air_count": ali_ready_air,
+        "alibaba_ready_lcl_count": ali_ready_lcl,
+        "alibaba_unvetted_count": ali_unvetted,
+        "fb_ready_queue_count": fb_uncontacted,
+        "buffer_min": buffer_min,
+        "buffer_max": buffer_max,
+        "needs_refill": ali_ready < buffer_min,
+        "needs_air_refill": ali_ready_air < max(1, buffer_min // 2),
+        "scraper_owner": _read_lock_owner("scraper_browser.lock"),
+        "alibaba_chat_owner": _read_lock_owner("alibaba_browser.lock"),
+        "fb_owner": _read_lock_owner("fb_browser.lock"),
+        "scraper_pause_until": scraper_pause_until,
+    }
+
+
+@router.post("/trigger-prevetter")
+async def trigger_alibaba_prevetter(
+    max_prep: int = Query(5, ge=1, le=10),
+    cdp_port: int = Query(9224, ge=1024, le=65535),
+    live: bool = Query(True),
+):
+    """Launches scripts/alibaba_prevetter.py on dedicated Scraper Chrome :9224 (concurrent with :9223 Chat)."""
+    script_path = ROOT_DIR / "scripts" / "alibaba_prevetter.py"
+    if not IS_FROZEN and not script_path.exists():
+        raise HTTPException(status_code=404, detail="scripts/alibaba_prevetter.py not found")
+    cmd = build_worker_cmd(
+        "alibaba_prevetter.py",
+        "--cdp",
+        f"http://127.0.0.1:{cdp_port}",
+        "--api",
+        _local_api_base(),
+        "--max-prep",
+        str(max_prep),
+    )
+    if live:
+        cmd.append("--live")
+    env = {**os.environ, "NO_PROXY": "127.0.0.1,localhost"}
+    subprocess.Popen(cmd, cwd=str(ROOT_DIR), env=env)
+    return {"started": True, "max_prep": max_prep, "cdp_port": cdp_port, "live": live}
 
 
 async def _get_cdp_pages(cdp_port: int) -> list[dict[str, Any]]:

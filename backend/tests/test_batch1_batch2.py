@@ -363,7 +363,7 @@ def test_watchdog_skips_disabled_channel_chrome(monkeypatch):
     assert st_fb["fb_enabled"] is True and st_fb["alibaba_enabled"] is False
     assert checked_ports == ["http://127.0.0.1:9222"]
 
-    # Alibaba-only mode: should ONLY probe :9223, NEVER :9222
+    # Alibaba-only mode: should probe Alibaba Chat :9223 & Scraper :9224, NEVER FB :9222
     checked_ports.clear()
 
     def fake_paused_ali_only(api_base=None, channel=None):
@@ -374,4 +374,4 @@ def test_watchdog_skips_disabled_channel_chrome(monkeypatch):
     monkeypatch.setattr(health_watchdog, "is_automation_paused", fake_paused_ali_only)
     st_ali = health_watchdog.run_watchdog(check_only=True)
     assert st_ali["fb_enabled"] is False and st_ali["alibaba_enabled"] is True
-    assert checked_ports == ["http://127.0.0.1:9223"]
+    assert checked_ports == ["http://127.0.0.1:9223", "http://127.0.0.1:9224"]

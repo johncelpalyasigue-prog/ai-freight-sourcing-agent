@@ -50,12 +50,14 @@ from runtime_paths import DATA_DIR, find_chrome_exe  # noqa: E402
 
 FB_PROFILE_DIR = Path(r"C:\SBAutomation\FreightFB")
 ALI_PROFILE_DIR = Path(r"C:\SBAutomation\FreightAlibaba")
+SCRAPER_PROFILE_DIR = Path(r"C:\SBAutomation\FreightScraper")
 
 
 def _dispatch_worker(worker_name: str, worker_args: list[str]) -> int:
     """Runs an automation worker module in-process when invoked via `--worker <name>`."""
     import alibaba_chatter
     import alibaba_harvester
+    import alibaba_prevetter
     import alibaba_watcher
     import backfill_contacts_and_urls
     import cloud_scheduler
@@ -76,6 +78,7 @@ def _dispatch_worker(worker_name: str, worker_args: list[str]) -> int:
         "fb_messenger_watcher": fb_messenger_watcher.main,
         "fb_organic_activity": fb_organic_activity.main,
         "alibaba_harvester": alibaba_harvester.main,
+        "alibaba_prevetter": alibaba_prevetter.main,
         "alibaba_chatter": alibaba_chatter.main,
         "alibaba_watcher": alibaba_watcher.main,
         "wa_chatter": wa_chatter.main,
@@ -258,7 +261,8 @@ def main() -> int:
     if mode in ("both", "fb", "sync"):
         _launch_chrome_cdp(FB_PROFILE_DIR, 9222, "https://www.facebook.com/", "Facebook")
     if mode in ("both", "alibaba", "sync"):
-        _launch_chrome_cdp(ALI_PROFILE_DIR, 9223, "https://www.alibaba.com/", "Alibaba")
+        _launch_chrome_cdp(ALI_PROFILE_DIR, 9223, "https://www.alibaba.com/", "Alibaba Chat")
+        _launch_chrome_cdp(SCRAPER_PROFILE_DIR, 9224, "https://www.alibaba.com/", "Alibaba Scraper")
     time.sleep(2.0)
 
     print(f"\n[2/4] Starting FreightAgent PH Backend & Dashboard (:{port}) ...")

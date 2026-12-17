@@ -166,6 +166,11 @@ Tuned strictly to `~1.0–1.2 KB` each so **`qwen3.8-flash` (non-thinking)** nev
 
 ## 5. Linked Vault Notes
 
+- [[Parallel Scrape & Ready-to-Chat Pipeline Plan]] — Completed Alibaba Parallel 2-Worker Pipeline (`:9224` Dedicated Scraper/Pre-Vetter + `10–30` `READY_TO_CHAT` SQLite buffer + `:9223` Fast-Path Chat/Watcher + live Dashboard Parallel Pipeline Bar)
+- [[Session Log & Changelog - 2026-12-17]] — Full changelog for WhatsApp/Viber handoff, Executive 4-tab Excel, PHT schedule fix, Human-Grade Alibaba & Facebook Air+LCL agents, 24/7 Flight Recorder, `/freight-doctor`, portable `.exe`, and GitHub push (`81d023a`)
+- [[Alibaba Air & LCL Optimization Plan]] — Completed 4-workstream Alibaba Air+LCL vetting, `/contactinfo.html` scraping, image-only OCR fix, Pre-Send AI Critic, Telegram mirror, and 24/7 Flight Recorder
+- [[Facebook Air & LCL Optimization Plan]] — Completed 4-source FB Air+LCL discovery (`Groups` + `Pages` + `Search Posts` + `Ad Library`), deep contact/posted-rate extraction + WA handoff, PH/CN tone + AI Critic parity, and dead-thread/duplicate loop retirement
+- [[Flight Recorder Log]] — Daily 24/7 Chrome failure screenshots, error streaks, and channel health digest (paired with custom `/freight-doctor` skill)
 - [[Session Log & Changelog - 2026-12-04]] — Hermes single-host gateway recovery runbook (`hermes gateway run`), `start_autopilot.bat` fix, and Harness² offline optimizer build
 - [[Alibaba RFQ Template]] — Ready-to-paste Alibaba RFQ (`rfq.alibaba.com`) to attract 10+ inbound China→PH DDP forwarders straight into `alibaba_watcher.py`
 - [[Session Log & Changelog - 2026-12-03]] — Complete chronological build log, live bugs fixed, and real quote proofs

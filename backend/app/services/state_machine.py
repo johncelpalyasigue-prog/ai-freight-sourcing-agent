@@ -786,7 +786,7 @@ async def generate_assisted_draft(
     quote = await get_or_create_quote(db, forwarder)
     _, _, missing_s1, missing_s2 = refresh_quote_metrics(quote)
 
-    # Load last 15 outbound messages across ALL forwarders for the Anti-Repetition Gate
+    # Load last 15 outbound messages + existing pre-drafted openers across ALL forwarders for the Anti-Repetition Gate
     recent_res = await db.execute(
         select(Message.body_original)
         .where(Message.direction == "outbound")
@@ -794,6 +794,15 @@ async def generate_assisted_draft(
         .limit(15)
     )
     recent_outbound = [row[0] for row in recent_res.fetchall() if row[0]]
+    predraft_res = await db.execute(
+        select(Forwarder.pre_drafted_opener)
+        .where(Forwarder.ready_to_chat.is_(True), Forwarder.pre_drafted_opener.is_not(None), Forwarder.id != forwarder.id)
+        .order_by(Forwarder.pre_vetted_at.desc())
+        .limit(10)
+    )
+    for row in predraft_res.fetchall():
+        if row[0] and row[0] not in recent_outbound:
+            recent_outbound.append(row[0])
 
     # Load last 4 messages of THIS specific forwarder for conversation-aware replies
     hist_res = await db.execute(

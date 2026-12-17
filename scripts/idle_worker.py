@@ -277,9 +277,9 @@ def run_idle_fill(channel: str, api_base: str = "http://127.0.0.1:8000", live: b
         if action == "harvest":
             _log_channel(
                 "alibaba",
-                f"Inbox quiet & queue low ({uncontacted} uncontacted) -> searching fresh Airfreight + LCL forwarders ({harvests_today}/3 today).",
+                f"Inbox quiet & queue low ({uncontacted} uncontacted) -> triggering parallel Scraper :9224 pre-vetter ({harvests_today}/3 today).",
             )
-            cmd = build_worker_cmd("alibaba_harvester.py", "--cdp", "http://127.0.0.1:9223", "--api", api_base, "--max-leads", "5")
+            cmd = build_worker_cmd("alibaba_prevetter.py", "--cdp", "http://127.0.0.1:9224", "--api", api_base, "--max-prep", "4")
             if live:
                 cmd.append("--live")
             res = subprocess.run(cmd, env=env, capture_output=True, text=True)

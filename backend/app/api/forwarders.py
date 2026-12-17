@@ -156,6 +156,8 @@ async def update_forwarder_contact(
         fwd.fb_outreach_checked_at = datetime.now(timezone.utc)
     if "wa_status" in data or "wa_sent_number" in data:
         fwd.wa_last_checked_at = datetime.now(timezone.utc)
+    if "ready_to_chat" in data or "pre_drafted_opener" in data or "chat_button_verified" in data:
+        fwd.pre_vetted_at = datetime.now(timezone.utc)
     if incoming_phones is not None:
         try:
             existing_phones = json.loads(fwd.phone_numbers_json or "[]")

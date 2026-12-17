@@ -53,6 +53,20 @@ ROOT = APP_ROOT
 LIVE_LOG_FILE = DATA_DIR / "alibaba_live.log"
 
 
+def is_predraft_fresh(pre_vetted_at: str | None, max_age_hours: float = 24.0) -> bool:
+    """Returns True when pre_vetted_at is within max_age_hours (protects against stale pre-drafts)."""
+    if not pre_vetted_at:
+        return True
+    try:
+        dt = datetime.fromisoformat(str(pre_vetted_at).replace("Z", "+00:00"))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        age_h = (datetime.now(timezone.utc) - dt).total_seconds() / 3600.0
+        return age_h <= max_age_hours
+    except Exception:
+        return False
+
+
 def log_live(msg: str) -> None:
     stamp = datetime.now().strftime("%H:%M:%S")
     line = f"[{stamp}] [ALIBABA-CHAT] {msg}"
@@ -103,15 +117,24 @@ def run_chatter(cdp_url: str, api_base: str, max_dms: int, live: bool, daily_cap
         for f in all_fwds
         if f["id"] not in contacted_set
         and not f.get("last_contacted_at")
+        and f.get("chat_button_verified") is not False
         and f.get("state") not in ("COMPLETE_QUALIFIED", "COMPLETE_FLAGGED", "DISQUALIFIED", "DISQUALIFIED_HARD")
         and "alibaba.com" in (f.get("website_url") or "").lower()
         and not is_junk_company_name(f.get("company_name") or "")
     ]
-    targets.sort(key=lambda f: 0 if "air" in (f.get("service_modes") or "").lower() else 1)
-    # Ask Qwen 3.8 Flash AI Lead Judge to pick the strongest Verified China->PH forwarders first (only when >= 2)
-    if len(targets) >= 2:
+    # Fast-path priority: pre-vetted `ready_to_chat=True` leads FIRST (with Air Freight prioritized inside each tier!)
+    targets.sort(
+        key=lambda f: (
+            0 if f.get("ready_to_chat") else 1,
+            0 if "air" in (f.get("service_modes") or "").lower() else 1,
+        )
+    )
+    # Ask Qwen 3.8 Flash AI Lead Judge to rank candidates (preserving ready_to_chat=True priority!)
+    ready_targets = [f for f in targets if f.get("ready_to_chat")]
+    unvetted_targets = [f for f in targets if not f.get("ready_to_chat")]
+    if len(ready_targets) < max_dms and len(unvetted_targets) >= 2:
         try:
-            cand_pool = targets[:12]
+            cand_pool = unvetted_targets[:12]
             rr = client.post(
                 "/api/discovery/ai-rank-leads",
                 json={"channel": "alibaba", "candidate_ids": [f["id"] for f in cand_pool], "limit": max_dms},
@@ -120,15 +143,15 @@ def run_chatter(cdp_url: str, api_base: str, max_dms: int, live: bool, daily_cap
                 rj = rr.json()
                 ranked_ids = rj.get("ranked_ids") or []
                 if ranked_ids:
-                    by_id = {f["id"]: f for f in targets}
+                    by_id = {f["id"]: f for f in unvetted_targets}
                     reordered = [by_id[i] for i in ranked_ids if i in by_id]
-                    tail = [f for f in targets if f["id"] not in set(ranked_ids)]
-                    targets = reordered + tail
+                    tail = [f for f in unvetted_targets if f["id"] not in set(ranked_ids)]
+                    unvetted_targets = reordered + tail
                     if reordered:
                         log_live(f"[AI-JUDGE] ({rj.get('source')}) Top Alibaba pick: {reordered[0]['company_name']} — {rj.get('top_reason', '')}")
         except Exception:
             pass
-    targets = targets[:max_dms]
+    targets = (ready_targets + unvetted_targets)[:max_dms]
     log_live(f"Found {len(targets)} uncontacted Alibaba forwarders (cap {sent_today}/{daily_cap}, live={live}).")
     if not targets:
         client.close()
@@ -159,14 +182,25 @@ def run_chatter(cdp_url: str, api_base: str, max_dms: int, live: bool, daily_cap
             except Exception:
                 pass
 
-            dr = client.post(f"/api/forwarders/{fid}/assisted-draft?channel=alibaba")
-            if dr.status_code != 200:
-                continue
-            msg_text = (dr.json().get("message_text") or "").strip()
-            ok_out, out_reason = validate_outbound_reply(msg_text, cname, "")
-            if not ok_out:
-                log_live(f"  [BLOCKED_BY_SANITY_GATE] {cname}: {out_reason}")
-                continue
+            # Fast-Path: reuse fresh pre-drafted opener from Scraper :9224 when valid (saves Qwen latency!)
+            used_predraft = False
+            msg_text = ""
+            predraft = (fwd.get("pre_drafted_opener") or "").strip()
+            if fwd.get("ready_to_chat") and predraft and is_predraft_fresh(fwd.get("pre_vetted_at"), max_age_hours=24.0):
+                ok_pre, _ = validate_outbound_reply(predraft, cname, "")
+                if ok_pre:
+                    msg_text = predraft
+                    used_predraft = True
+                    log_live(f"  [FAST-PATH READY_TO_CHAT] Reusing fresh pre-drafted opener for #{fid} {cname}.")
+            if not msg_text:
+                dr = client.post(f"/api/forwarders/{fid}/assisted-draft?channel=alibaba")
+                if dr.status_code != 200:
+                    continue
+                msg_text = (dr.json().get("message_text") or "").strip()
+                ok_out, out_reason = validate_outbound_reply(msg_text, cname, "")
+                if not ok_out:
+                    log_live(f"  [BLOCKED_BY_SANITY_GATE] {cname}: {out_reason}")
+                    continue
 
             log_live(f"Opening Alibaba supplier #{fid} {cname}: {url}")
             page.goto(url, wait_until="domcontentloaded", timeout=45000)
@@ -174,21 +208,25 @@ def run_chatter(cdp_url: str, api_base: str, max_dms: int, live: bool, daily_cap
                 gate_hit = True
                 break
 
-            # Read Company Profile naturally (6-11.5s scroll + dwell) & extract WA/Viber/Phone/Email from profile + /contactinfo.html
-            human_read_supplier_profile(page, min_s=6.0, max_s=11.5)
-            try:
-                scraped_c = scrape_alibaba_store_contacts(page, url, check_contactinfo=True, detect_gate_fn=detect_alibaba_gate)
-                contact_patch: dict[str, Any] = {}
-                for ck in ("primary_email", "whatsapp_number", "viber_number", "wechat_id"):
-                    if scraped_c.get(ck) and not fwd.get(ck):
-                        contact_patch[ck] = scraped_c[ck]
-                if scraped_c.get("phone_numbers"):
-                    contact_patch["phone_numbers"] = scraped_c["phone_numbers"]
-                if contact_patch and live:
-                    client.patch(f"/api/forwarders/{fid}", json=contact_patch)
-                    log_live(f"  [CONTACTS CAPTURED #{fid}] {cname}: {contact_patch}")
-            except Exception:
-                pass
+            # Fast-path dwell if pre-vetted on :9224; guest-fallback contact grab if :9224 saw 0 contacts!
+            has_existing_contacts = bool(fwd.get("whatsapp_number") or fwd.get("viber_number") or fwd.get("primary_email"))
+            if used_predraft and has_existing_contacts:
+                human_read_supplier_profile(page, min_s=2.5, max_s=4.5)
+            else:
+                human_read_supplier_profile(page, min_s=5.0, max_s=9.0)
+                try:
+                    scraped_c = scrape_alibaba_store_contacts(page, url, check_contactinfo=True, detect_gate_fn=detect_alibaba_gate)
+                    contact_patch: dict[str, Any] = {}
+                    for ck in ("primary_email", "whatsapp_number", "viber_number", "wechat_id"):
+                        if scraped_c.get(ck) and not fwd.get(ck):
+                            contact_patch[ck] = scraped_c[ck]
+                    if scraped_c.get("phone_numbers"):
+                        contact_patch["phone_numbers"] = scraped_c["phone_numbers"]
+                    if contact_patch and live:
+                        client.patch(f"/api/forwarders/{fid}", json=contact_patch)
+                        log_live(f"  [CONTACTS CAPTURED #{fid}] {cname}: {contact_patch}")
+                except Exception:
+                    pass
             if not live:
                 if find_visible_locator(page, ALIBABA_CONTACT_BUTTON_SELECTORS) is None:
                     log_live(f"  [SKIP] {cname}: no Chat/Contact button found.")
@@ -308,6 +346,10 @@ def run_chatter(cdp_url: str, api_base: str, max_dms: int, live: bool, daily_cap
             reset_channel_streak("alibaba")
             state["daily_sent"][today] = sent_today + sent_count
             state["contacted_ids"].append(fid)
+            try:
+                client.patch(f"/api/forwarders/{fid}", json={"ready_to_chat": False})
+            except Exception:
+                pass
             save_state(state)
             try:
                 client.post(

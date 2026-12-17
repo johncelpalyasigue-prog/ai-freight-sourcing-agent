@@ -237,6 +237,25 @@ export interface FbSubagentReport {
   received_at?: string;
 }
 
+export interface PipelineStatus {
+  scraper_cdp_ok: boolean;
+  alibaba_cdp_ok: boolean;
+  fb_cdp_ok: boolean;
+  alibaba_ready_to_chat_count: number;
+  alibaba_ready_air_count: number;
+  alibaba_ready_lcl_count: number;
+  alibaba_unvetted_count: number;
+  fb_ready_queue_count: number;
+  buffer_min: number;
+  buffer_max: number;
+  needs_refill: boolean;
+  needs_air_refill: boolean;
+  scraper_owner: { job?: string; pid?: number; started_at?: number } | null;
+  alibaba_chat_owner: { job?: string; pid?: number; started_at?: number } | null;
+  fb_owner: { job?: string; pid?: number; started_at?: number } | null;
+  scraper_pause_until: string | null;
+}
+
 export interface AssistedDraft {
   forwarder_id: number;
   stage: string;
@@ -306,6 +325,12 @@ export const api = {
     ),
   getAlibabaLive: () => request<{ live_log: string[] }>("/api/discovery/alibaba-live"),
   getHermesSchedule: () => request<{ jobs: HermesScheduleItem[]; updated_at: string }>("/api/discovery/hermes-schedule"),
+  getPipelineStatus: () => request<PipelineStatus>("/api/discovery/pipeline-status"),
+  triggerPrevetter: (params?: { max_prep?: number; cdp_port?: number; live?: boolean }) =>
+    request<{ started: boolean; max_prep: number; cdp_port: number; live: boolean }>(
+      `/api/discovery/trigger-prevetter?max_prep=${params?.max_prep ?? 5}&cdp_port=${params?.cdp_port ?? 9224}&live=${params?.live ?? true}`,
+      { method: "POST" }
+    ),
   triggerAlibabaHarvester: (params?: { max_leads?: number; live?: boolean; cdp_port?: number }) =>
     request<{ started: boolean; max_leads: number; live: boolean }>(
       `/api/discovery/alibaba-harvester/run?max_leads=${params?.max_leads ?? 8}&live=${params?.live ?? false}&cdp_port=${params?.cdp_port ?? 9223}`,
