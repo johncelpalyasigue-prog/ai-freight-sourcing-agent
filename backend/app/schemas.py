@@ -294,6 +294,17 @@ class AssistedDraftResponse(BaseModel):
     attempts: int | None = None
 
 
+class RateCardScanResponse(BaseModel):
+    ok: bool
+    ocr_ok: bool
+    reason: str | None = None
+    extracted_text: str = ""
+    parsed_fields: dict[str, Any] = Field(default_factory=dict)
+    service_modes: str | None = None
+    conflicts: list[dict[str, Any]] = Field(default_factory=list)
+    ocr_model: str | None = None
+
+
 class SettingsOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
     llm_base_url: str
@@ -312,6 +323,8 @@ class SettingsOut(BaseModel):
     telegram_enabled: bool
     search_provider: str
     search_api_key: str
+    twocaptcha_api_key: str = ""
+    twocaptcha_enabled: bool = True
     automation_paused: bool
     fb_enabled: bool = True
     alibaba_enabled: bool = True
@@ -348,6 +361,8 @@ class SettingsUpdate(BaseModel):
     telegram_enabled: bool | None = None
     search_provider: str | None = None
     search_api_key: str | None = None
+    twocaptcha_api_key: str | None = None
+    twocaptcha_enabled: bool | None = None
     automation_paused: bool | None = None
     fb_enabled: bool | None = None
     alibaba_enabled: bool | None = None
@@ -370,6 +385,11 @@ class ChannelModeRequest(BaseModel):
     mode: str | None = None  # both | fb_only | alibaba_only | paused
     fb_enabled: bool | None = None
     alibaba_enabled: bool | None = None
+
+
+class TwoCaptchaSolveRequest(BaseModel):
+    task: dict[str, Any]
+    timeout_sec: float | None = Field(default=None, ge=10, le=240)
 
 
 class DashboardStatsOut(BaseModel):

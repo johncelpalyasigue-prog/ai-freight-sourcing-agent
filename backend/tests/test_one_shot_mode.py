@@ -21,6 +21,9 @@ from app.main import app  # noqa: E402
 from app.models import Forwarder, ForwarderState, Message  # noqa: E402
 from app.services.bootstrap import get_or_create_active_campaign, get_or_create_settings  # noqa: E402
 from app.services.chat_reviewer import deterministic_review  # noqa: E402
+import alibaba_chatter  # noqa: E402
+import alibaba_watcher  # noqa: E402
+import fb_messenger_watcher  # noqa: E402
 from alibaba_chatter import run_alibaba_followup  # noqa: E402
 from alibaba_human import has_prior_alibaba_outbound  # noqa: E402
 from alibaba_watcher import run_watcher as run_alibaba_watcher  # noqa: E402
@@ -30,6 +33,13 @@ from fb_nudge import run_48h_nudges  # noqa: E402
 from fb_safety import validate_outbound_reply  # noqa: E402
 from idle_worker import decide_idle_action  # noqa: E402
 from sync_existing_chats_blocklist import match_and_sync_sidebar_entries  # noqa: E402
+
+
+@pytest.fixture(autouse=True)
+def _isolate_live_logs(tmp_path, monkeypatch):
+    """Prevent unit tests from appending to production data/*_live.log files."""
+    for mod in (alibaba_chatter, alibaba_watcher, fb_messenger_watcher):
+        monkeypatch.setattr(mod, "LIVE_LOG_FILE", tmp_path / f"{mod.__name__}.log")
 
 
 @pytest_asyncio.fixture

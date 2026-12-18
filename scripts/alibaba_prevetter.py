@@ -52,6 +52,7 @@ from fb_safety import is_automation_paused, is_junk_company_name, send_telegram_
 from flight_recorder import record_flight_event, reset_channel_streak
 from runtime_paths import DATA_DIR
 from scraper_lock import current_scraper_lock_owner, scraper_browser_lock
+from twocaptcha_solver import try_gate_autosolve
 
 LIVE_LOG_FILE = DATA_DIR / "alibaba_live.log"
 BUFFER_MIN = 10
@@ -274,7 +275,9 @@ def run_prevetter(
                 log_live(f"  [PRE-VET NAV ERROR] #{fid} {cname}: {exc}")
                 continue
 
-            if detect_alibaba_gate(page):
+            if detect_alibaba_gate(page) and not try_gate_autosolve(
+                page, api_base, "alibaba_prevetter", detect_alibaba_gate_kind, log_live
+            ):
                 gate_hit = True
                 gate_kind = detect_alibaba_gate_kind(page) or "slider"
                 gate_detail = f"Scraper (:9224) hit {gate_kind} while pre-vetting #{fid} {cname}"
@@ -293,6 +296,10 @@ def run_prevetter(
 
             # 1. Verify live Chat/Contact CTA before drafting
             has_btn, btn_detail = verify_storefront_has_chat_button(page, url, detect_alibaba_gate)
+            if btn_detail == "gate_hit" and try_gate_autosolve(
+                page, api_base, "alibaba_prevetter", detect_alibaba_gate_kind, log_live
+            ):
+                has_btn, btn_detail = verify_storefront_has_chat_button(page, url, detect_alibaba_gate)
             if btn_detail == "gate_hit":
                 gate_hit = True
                 gate_kind = detect_alibaba_gate_kind(page) or "slider"
@@ -313,7 +320,9 @@ def run_prevetter(
             except Exception:
                 pass
 
-            if detect_alibaba_gate(page):
+            if detect_alibaba_gate(page) and not try_gate_autosolve(
+                page, api_base, "alibaba_prevetter", detect_alibaba_gate_kind, log_live
+            ):
                 gate_hit = True
                 gate_kind = detect_alibaba_gate_kind(page) or "slider"
                 gate_detail = f"Scraper (:9224) hit {gate_kind} scraping contacts for #{fid} {cname}"

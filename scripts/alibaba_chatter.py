@@ -18,6 +18,7 @@ from playwright.sync_api import sync_playwright
 
 from alibaba_harvester import detect_alibaba_gate, detect_alibaba_gate_kind, load_state, save_state
 from alibaba_ip_safety import apply_gate_pause_to_state, get_shared_cooldown
+from twocaptcha_solver import try_gate_autosolve
 from alibaba_human import (
     ALIBABA_CONTACT_BUTTON_SELECTORS,
     connect_over_cdp_with_recovery,
@@ -219,7 +220,9 @@ def run_chatter(cdp_url: str, api_base: str, max_dms: int, live: bool, daily_cap
 
             log_live(f"Opening Alibaba supplier #{fid} {cname}: {url}")
             page.goto(url, wait_until="domcontentloaded", timeout=45000)
-            if detect_alibaba_gate(page):
+            if detect_alibaba_gate(page) and not try_gate_autosolve(
+                page, api_base, "alibaba_chatter", detect_alibaba_gate_kind, log_live
+            ):
                 gate_hit = True
                 gate_kind = detect_alibaba_gate_kind(page) or "slider"
                 gate_detail = f"Chatter (:9223) hit {gate_kind} opening #{fid} {cname}"
@@ -244,7 +247,9 @@ def run_chatter(cdp_url: str, api_base: str, max_dms: int, live: bool, daily_cap
                         log_live(f"  [CONTACTS CAPTURED #{fid}] {cname}: {contact_patch}")
                 except Exception:
                     pass
-            if detect_alibaba_gate(page):
+            if detect_alibaba_gate(page) and not try_gate_autosolve(
+                page, api_base, "alibaba_chatter", detect_alibaba_gate_kind, log_live
+            ):
                 gate_hit = True
                 gate_kind = detect_alibaba_gate_kind(page) or "slider"
                 gate_detail = f"Chatter (:9223) hit {gate_kind} scraping contacts for #{fid} {cname}"
@@ -278,6 +283,12 @@ def run_chatter(cdp_url: str, api_base: str, max_dms: int, live: bool, daily_cap
                     sk_u.append(fid)
                     save_state(state)
                 continue
+            if open_status == "gate_hit" and target_page is not None and try_gate_autosolve(
+                target_page, api_base, "alibaba_chatter", detect_alibaba_gate_kind, log_live
+            ):
+                target_page, composer_ctx, box, open_status = open_alibaba_supplier_composer(
+                    ctx, page, detect_alibaba_gate
+                )
             if open_status == "gate_hit":
                 gate_kind = (detect_alibaba_gate_kind(target_page) if target_page is not None else "") or "slider"
                 gate_detail = f"Chatter (:9223) hit {gate_kind} opening composer for #{fid} {cname}"
@@ -486,7 +497,9 @@ def run_alibaba_followup(cdp_url: str, api_base: str, live: bool, min_hours: flo
         page = ctx.pages[0] if ctx.pages else ctx.new_page()
         log_live(f"[FOLLOWUP] Opening silent Alibaba supplier #{fid} {cname} (>= {min_hours:.0f}h no reply)...")
         page.goto(url, wait_until="domcontentloaded", timeout=45000)
-        if detect_alibaba_gate(page):
+        if detect_alibaba_gate(page) and not try_gate_autosolve(
+            page, api_base, "alibaba_chatter_followup", detect_alibaba_gate_kind, log_live
+        ):
             gate_hit = True
             gate_kind = detect_alibaba_gate_kind(page) or "slider"
         else:
@@ -499,6 +512,12 @@ def run_alibaba_followup(cdp_url: str, api_base: str, live: bool, min_hours: flo
                 target_page, composer_ctx, box, open_status = open_alibaba_supplier_composer(
                     ctx, page, detect_alibaba_gate
                 )
+                if open_status == "gate_hit" and target_page is not None and try_gate_autosolve(
+                    target_page, api_base, "alibaba_chatter_followup", detect_alibaba_gate_kind, log_live
+                ):
+                    target_page, composer_ctx, box, open_status = open_alibaba_supplier_composer(
+                        ctx, page, detect_alibaba_gate
+                    )
                 if open_status == "gate_hit":
                     gate_hit = True
                     gate_kind = (detect_alibaba_gate_kind(target_page) if target_page is not None else "") or "slider"
@@ -592,7 +611,9 @@ def run_alibaba_enrich(cdp_url: str, api_base: str, live: bool) -> dict[str, Any
         page = ctx.pages[0] if ctx.pages else ctx.new_page()
         log_live(f"[ENRICH] Browsing Alibaba profile #{fid} {cname} for direct Email/WhatsApp/WeChat...")
         page.goto(url, wait_until="domcontentloaded", timeout=45000)
-        if detect_alibaba_gate(page):
+        if detect_alibaba_gate(page) and not try_gate_autosolve(
+            page, api_base, "alibaba_enrich", detect_alibaba_gate_kind, log_live
+        ):
             gate_hit = True
             gate_kind = detect_alibaba_gate_kind(page) or "slider"
         else:
@@ -600,7 +621,9 @@ def run_alibaba_enrich(cdp_url: str, api_base: str, live: bool) -> dict[str, Any
             found_contacts = scrape_alibaba_store_contacts(
                 page, url, check_contactinfo=True, detect_gate_fn=detect_alibaba_gate
             )
-            if detect_alibaba_gate(page):
+            if detect_alibaba_gate(page) and not try_gate_autosolve(
+                page, api_base, "alibaba_enrich", detect_alibaba_gate_kind, log_live
+            ):
                 gate_hit = True
                 gate_kind = detect_alibaba_gate_kind(page) or "slider"
             else:

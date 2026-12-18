@@ -159,6 +159,25 @@ export const ForwarderDrawer: React.FC<ForwarderDrawerProps> = ({ forwarderId, o
               <Building2 className="h-4 w-4 shrink-0 text-harbor" strokeWidth={1.75} />
               <h2 className="truncate text-base font-semibold tracking-tight text-hull">{fwd.company_name}</h2>
               <StateBadge state={fwd.state} />
+              {(fwd.service_modes || "")
+                .toLowerCase()
+                .split(",")
+                .map((m) => m.trim())
+                .filter(Boolean)
+                .map((mode) => (
+                  <span
+                    key={mode}
+                    className={`inline-flex items-center rounded-sm border px-1.5 py-0.5 font-mono text-[10px] font-semibold uppercase ${
+                      mode === "fcl"
+                        ? "border-[#D4C4F4] bg-[#F5F0FF] text-[#5B21B6]"
+                        : mode === "lcl"
+                          ? "border-[#B7DFC9] bg-[#ECF7F1] text-[#157347]"
+                          : "border-[#BFD7F5] bg-[#EFF6FF] text-[#1D4ED8]"
+                    }`}
+                  >
+                    {mode}
+                  </span>
+                ))}
             </div>
             <div className="flex flex-wrap items-center gap-3 font-mono text-[11px] text-ink-muted">
               {fwd.google_rating != null && (

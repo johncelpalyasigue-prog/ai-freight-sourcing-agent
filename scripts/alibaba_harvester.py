@@ -25,7 +25,8 @@ from alibaba_ip_safety import (
 )
 from alibaba_lock import alibaba_browser_lock, current_alibaba_lock_owner
 from scraper_lock import current_scraper_lock_owner, scraper_browser_lock
-from fb_human import detect_service_modes, human_idle, human_scroll
+from twocaptcha_solver import try_gate_autosolve
+from fb_human import detect_air_lcl_modes, human_idle, human_scroll
 from fb_contacts import parse_contacts_from_text_and_links
 from fb_safety import is_automation_paused, is_junk_company_name, send_telegram_alert
 from flight_recorder import record_flight_event, reset_channel_streak
@@ -349,7 +350,9 @@ def run_harvester(cdp_url: str, api_base: str, queries: list[str], max_leads: in
                 url = f"https://www.alibaba.com/trade/search?{qs}"
                 page.goto(url, wait_until="domcontentloaded", timeout=45000)
                 human_idle(page, 2.2, 4.0)
-            if detect_alibaba_gate(page):
+            if detect_alibaba_gate(page) and not try_gate_autosolve(
+                page, api_base, "alibaba_harvester", detect_alibaba_gate_kind, log_live
+            ):
                 gate_hit = True
                 gate_kind = detect_alibaba_gate_kind(page) or "slider"
                 gate_detail = f"Gate during search: {q}"
@@ -365,7 +368,9 @@ def run_harvester(cdp_url: str, api_base: str, queries: list[str], max_leads: in
                     qs_sup = str(httpx.QueryParams({"tab": "supplier", "SearchText": q}))
                     page.goto(f"https://www.alibaba.com/trade/search?{qs_sup}", wait_until="domcontentloaded", timeout=45000)
                     human_idle(page, 2.2, 3.8)
-                    if detect_alibaba_gate(page):
+                    if detect_alibaba_gate(page) and not try_gate_autosolve(
+                        page, api_base, "alibaba_harvester", detect_alibaba_gate_kind, log_live
+                    ):
                         gate_hit = True
                         gate_kind = detect_alibaba_gate_kind(page) or "slider"
                         gate_detail = f"Gate on Suppliers tab: {q}"
@@ -401,7 +406,7 @@ def run_harvester(cdp_url: str, api_base: str, queries: list[str], max_leads: in
                     continue
                 if cname.lower() in known or curl.lower() in known or (shop_key and shop_key in known):
                     continue
-                raw_modes = detect_service_modes(f"{cname} {snip} {q}")
+                raw_modes = detect_air_lcl_modes(f"{cname} {snip} {q}")
                 modes = strip_fcl_modes(raw_modes, fallback=("air" if is_air_q else "lcl"))
                 if dry_run:
                     log_live(f"  [DRY-RUN ALIBABA] {cname} | {trust['tag']} | modes={modes} | {curl}")

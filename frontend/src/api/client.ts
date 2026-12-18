@@ -91,6 +91,7 @@ export interface Forwarder {
   fb_outreach_status?: string | null;
   fb_outreach_reason?: string | null;
   fb_outreach_checked_at?: string | null;
+  service_modes?: string | null;
   wa_status?: string | null;
   wa_sent_number?: string | null;
   wa_last_checked_at?: string | null;
@@ -151,6 +152,8 @@ export interface AppSettings {
   alibaba_enabled?: boolean;
   one_shot_outreach_only?: boolean;
   inbox_watcher_enabled?: boolean;
+  twocaptcha_api_key?: string;
+  twocaptcha_enabled?: boolean;
   active_hours_start?: number;
   active_hours_end?: number;
   wa_outreach_enabled?: boolean;
@@ -301,6 +304,8 @@ export const api = {
   testLlm: () => request<{ ok: boolean; model?: string; reply?: string; error?: string }>("/api/settings/test-llm", { method: "POST" }),
   testEmail: () => request<{ ok: boolean; smtp_ok?: boolean; imap_ok?: boolean; error?: string }>("/api/settings/test-email", { method: "POST" }),
   testTelegram: () => request<{ ok: boolean; error?: string }>("/api/settings/test-telegram", { method: "POST" }),
+  testTwoCaptcha: () =>
+    request<{ ok: boolean; balance?: number | null; error?: string | null }>("/api/settings/test-twocaptcha", { method: "POST" }),
   pauseScheduler: () => request<{ automation_paused: boolean; channel_mode?: string }>("/api/scheduler/pause", { method: "POST" }),
   resumeScheduler: () => request<{ automation_paused: boolean; channel_mode?: string }>("/api/scheduler/resume", { method: "POST" }),
   setChannelMode: (mode: "both" | "fb_only" | "alibaba_only" | "paused") =>

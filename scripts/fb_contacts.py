@@ -323,6 +323,13 @@ def scrape_fb_page_contacts_deep(page, page_url: str, check_about_tab: bool = Tr
                     page.wait_for_timeout(1800)
                 except Exception:
                     pass
+    # Additive photo candidates for rate-card scanning (Phase 3); never touches Messenger dock.
+    try:
+        from fb_media import collect_photo_candidates
+
+        found["photo_candidates"] = collect_photo_candidates(page, scope="page", max_candidates=6)
+    except Exception:
+        found["photo_candidates"] = []
     return found
 
 

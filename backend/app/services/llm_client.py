@@ -1,3 +1,4 @@
+import os
 import json
 import random
 import re
@@ -12,6 +13,24 @@ from app.services.message_diversity import check_message_uniqueness, pick_recipe
 
 _SKILL_REL = Path("hermes-profiles") / "freight-automation" / "skills" / "freight-negotiation" / "SKILL.md"
 NEGOTIATION_SKILL_PATH = (ROOT_DIR / _SKILL_REL) if (ROOT_DIR / _SKILL_REL).exists() else (BUNDLE_DIR / _SKILL_REL)
+
+
+def _fb_include_fcl_enabled() -> bool:
+    return os.environ.get("FREIGHT_FB_INCLUDE_FCL", "1").strip().lower() not in ("0", "false", "no", "off")
+
+
+def _normalized_service_modes(forwarder: Any) -> set[str]:
+    return {p.strip().lower() for p in str(getattr(forwarder, "service_modes", "") or "").split(",") if p.strip()}
+
+
+def fb_fcl_policy(channel: str, forwarder: Any) -> str:
+    """Channel-conditional FCL permission. Returns 'fcl_only' | 'air_lcl_fcl' | 'air_lcl'."""
+    if channel not in ("facebook", "fb") or not _fb_include_fcl_enabled():
+        return "air_lcl"
+    modes = _normalized_service_modes(forwarder)
+    if "fcl" not in modes:
+        return "air_lcl"
+    return "fcl_only" if modes <= {"fcl"} else "air_lcl_fcl"
 
 
 def load_product_facts_from_skill(extra_rules: list[str] | None = None) -> str:
@@ -290,16 +309,31 @@ def _heuristic_extract_reply(reply_text: str, attachment_text: str, existing_quo
     if div_match:
         updates["air_volumetric_divisor"] = div_match.group(1)
 
-    # FCL 20ft / 40ft / 40HQ rates
-    fcl20 = re.search(r"(?:20\s*(?:ft|gp|'|尺))[^\n]{0,35}?(?:php|₱|usd|\$|rmb|¥)?\s*\d[\d,]*(?:\.\d+)?(?:\s*(?:php|usd|rmb|k))?", combined, re.IGNORECASE)
+    # FCL 20ft / 40ft / 40HQ rates (marker-first AND amount-first: 'USD 1800/40HQ', '20GP $950')
+    def _find_fcl(spec_re: str) -> str | None:
+        marker_first = re.search(
+            rf"(?:{spec_re})[^\n]{{0,35}}?(?:php|₱|usd|\$|rmb|cny|¥)?\s*\d[\d,]*(?:\.\d+)?(?:\s*(?:php|usd|rmb|cny|元|k))?",
+            combined,
+            re.IGNORECASE,
+        )
+        if marker_first:
+            return marker_first.group(0).strip()
+        amount_first = re.search(
+            rf"(?:php|₱|usd|\$|rmb|cny|¥)?\s*\d[\d,]*(?:\.\d+)?\s*(?:php|usd|rmb|cny|元|k)?\s*(?:/|per\s+)?\s*(?:{spec_re})",
+            combined,
+            re.IGNORECASE,
+        )
+        return amount_first.group(0).strip() if amount_first else None
+
+    fcl20 = _find_fcl(r"20\s*(?:ft|feet|gp|'|’|尺)")
     if fcl20:
-        updates["fcl_20ft_rate"] = fcl20.group(0).strip()
-    fcl40hq = re.search(r"(?:40\s*(?:hq|hc))[^\n]{0,35}?(?:php|₱|usd|\$|rmb|¥)?\s*\d[\d,]*(?:\.\d+)?(?:\s*(?:php|usd|rmb|k))?", combined, re.IGNORECASE)
+        updates["fcl_20ft_rate"] = fcl20
+    fcl40hq = _find_fcl(r"40\s*(?:hq|hc)")
     if fcl40hq:
-        updates["fcl_40hq_rate"] = fcl40hq.group(0).strip()
-    fcl40 = re.search(r"(?:40\s*(?:ft|gp|'|尺))[^\n]{0,35}?(?:php|₱|usd|\$|rmb|¥)?\s*\d[\d,]*(?:\.\d+)?(?:\s*(?:php|usd|rmb|k))?", combined, re.IGNORECASE)
+        updates["fcl_40hq_rate"] = fcl40hq
+    fcl40 = _find_fcl(r"40\s*(?:ft|feet|gp|'|’|尺)")
     if fcl40:
-        updates["fcl_40ft_rate"] = fcl40.group(0).strip()
+        updates["fcl_40ft_rate"] = fcl40
 
     # Pro-rata
     if any(k in lower for k in ["pro rata", "pro-rata", "prorata", "按实际比例", "按实际体积"]):
@@ -577,6 +611,7 @@ async def generate_unique_reply_with_meta(
         if h.get("direction") == "inbound" and h.get("body"):
             last_inbound = h["body"].strip()
             break
+    fcl_policy = fb_fcl_policy(channel, forwarder)
 
     recipe = pick_recipe(
         company_name=forwarder.company_name,
@@ -630,30 +665,60 @@ async def generate_unique_reply_with_meta(
             rate_lines = "\n".join(f"- {t}" for t in recipe["shuffled_rate_topics"])
             if opening_mode == "one_shot_all_in_one":
                 contact_ask = "WhatsApp/Viber" if channel == "facebook" else "WhatsApp/WeChat"
+                if fcl_policy == "fcl_only":
+                    rate_ask = (
+                        "Ask ONLY for: FCL 20ft/40ft/40HQ container rates (DDP), transit days, "
+                        f"and their China warehouse city / {contact_ask} or rate card."
+                    )
+                    mode_rule = (
+                        "- This lead advertises FCL containers ONLY: ask for FCL 20ft/40ft/40HQ rates; "
+                        "do NOT demand Air or LCL rates.\n"
+                    )
+                elif fcl_policy == "air_lcl_fcl":
+                    rate_ask = (
+                        "Ask for: standard Air Freight rate/kg (+ volumetric divisor), LCL sea rate/CBM (pro-rata?), "
+                        f"FCL 20ft/40ft/40HQ container rates, transit days, and their China warehouse city / {contact_ask} or rate card."
+                    )
+                    mode_rule = (
+                        "- This lead advertises Air + LCL + FCL: ask naturally for Air/kg, LCL/CBM, "
+                        "and FCL 20ft/40ft/40HQ rates.\n"
+                    )
+                else:
+                    rate_ask = (
+                        "Ask ONLY for: standard Air Freight rate/kg (+ volumetric divisor), LCL sea rate/CBM (pro-rata?), "
+                        f"transit days, and their China warehouse city / {contact_ask} or rate card."
+                    )
+                    mode_rule = "- Air Freight + LCL Sea ONLY (NEVER mention FCL, 20ft, 40ft, or 40HQ).\n"
                 prompt = (
                     f"Write ONE complete, self-contained, natural first-contact message (variation #{recipe['nonce']}-{attempt}) "
                     f"to freight forwarder '{forwarder.company_name}' in pure International English.\n"
                     f"Style: {recipe['instruction']}\n"
                     f"GOAL (STRICTLY 34 to 55 WORDS MAX — 2 short natural sentences ONLY, NO bullet list!):\n"
-                    f"This is our ONLY automated message (our human team will handle their reply), so give key cargo/route facts upfront AND ask for Air + LCL rates cleanly:\n"
+                    f"This is our ONLY automated message (our human team will handle their reply), so give key cargo/route facts upfront AND ask for their rates cleanly:\n"
                     f"- Cargo: unbranded lighting fixtures (general cargo: no batteries, magnets, or liquids; corrugated boxes)\n"
                     f"- Route: our China supplier drops off at their China warehouse -> DDP delivery to Baesa, Quezon City, Metro Manila 1106, Philippines\n"
-                    f"- Ask ONLY for: standard Air Freight rate/kg (+ volumetric divisor), LCL sea rate/CBM (pro-rata?), transit days, and their China warehouse city / {contact_ask} or rate card.\n"
+                    f"- {rate_ask}\n"
                     f"STRICT RULES:\n"
                     f"- MAX 55 WORDS. Pure International English ONLY (NO Tagalog 'po', NO Chinese, NEVER abbreviate 'QC' alone — write 'Quezon City'!).\n"
-                    f"- Air Freight + LCL Sea ONLY (NEVER mention FCL, 20ft, 40ft, or 40HQ).\n"
+                    f"{mode_rule}"
                     f"- NEVER mention 'HC' or 'HC Warehouse', NEVER invent weights/dimensions/volumes/photos/packing lists, NEVER say cargo is ready to book.\n"
                     f"- NEVER use 'Dear ... Team', 'Best regards', or formal email sign-offs.\n"
                     f"{neg_block}{retry_feedback}"
                     f"Return ONLY the message text."
                 )
             elif opening_mode == "short_2step":
+                if fcl_policy == "fcl_only":
+                    rate_parenthetical = "(and if available, their FCL 20ft/40ft/40HQ container rates)"
+                elif fcl_policy == "air_lcl_fcl":
+                    rate_parenthetical = "(and if available, their Air/kg, LCL/CBM, and FCL 20ft/40ft/40HQ rates)"
+                else:
+                    rate_parenthetical = "(and if available, their Air/kg and LCL/CBM rates)"
                 prompt = (
                     f"Write ONE super-short, natural greeting & first inquiry (variation #{recipe['nonce']}-{attempt}) "
                     f"to freight forwarder '{forwarder.company_name}' in pure International English.\n"
                     f"Style: {recipe['instruction']}\n"
                     f"GOAL (STRICTLY 12 to 28 WORDS MAX — 1 or 2 short sentences ONLY!):\n"
-                    f"Start with a warm brief greeting ('Hi!' / 'Hello!'), and casually ask if they handle China-to-Philippines DDP shipping to Quezon City, Metro Manila (1106) for unbranded lighting fixtures (and if available, their Air/kg and LCL/CBM rates).\n"
+                    f"Start with a warm brief greeting ('Hi!' / 'Hello!'), and casually ask if they handle China-to-Philippines DDP shipping to Quezon City, Metro Manila (1106) for unbranded lighting fixtures {rate_parenthetical}.\n"
                     f"STRICT RULES:\n"
                     f"- MAX 28 WORDS. Pure International English ONLY (NO Tagalog 'po', NO Chinese, and NEVER abbreviate 'QC' alone — write 'Quezon City'!).\n"
                     f"- No bullet lists. No long explanations — text like a real human starting a chat!\n"
@@ -713,18 +778,41 @@ async def generate_unique_reply_with_meta(
             if is_chat_channel:
                 facts_md = load_product_facts_from_skill(extra_rules=extra_rules)
                 chat_platform = "Alibaba TradeManager" if channel == "alibaba" else "Facebook Messenger"
-                alibaba_b2b_block = (
-                    "- ALIBABA B2B RULES: Always write full destination 'Baesa, Quezon City, Metro Manila 1106, Philippines' (NEVER abbreviate 'QC' alone!).\n"
-                    "- When confirming DDP or payment terms on Alibaba: keep written quotes on Alibaba chat, confirm 100% all-in DDP (customs, Manila port THC/arrastre, and delivery to Baesa, Quezon City 1106 with zero hidden destination fees), and ask if they support Alibaba Trade Assurance.\n"
-                    "- If the supplier or their Alibaba AI Assistant mentions an unrelated product card/listing, asks for a product link/quantity/postal code, or says 'add WhatsApp/WeChat': clarify to ignore the attached listing (our China supplier delivers general-cargo unbranded lighting fixtures to your China warehouse; recurring orders, postal code 1106) and ask for their standard Air/kg + LCL/CBM DDP rate sheet (or a human logistics specialist).\n"
-                    if channel == "alibaba"
-                    else (
-                        "- FACEBOOK MESSENGER PRO-BUYER RULES: Air Freight + LCL Sea Freight ONLY (never ask for FCL/20ft/40ft). "
+                if channel == "alibaba":
+                    fb_rules = ""
+                elif fcl_policy == "fcl_only":
+                    fb_rules = (
+                        "- FACEBOOK MESSENGER PRO-BUYER RULES: this lead advertises FCL containers ONLY "
+                        "(20ft/40ft/40HQ). Ask or confirm FCL 20ft/40ft/40HQ container rates DDP; do NOT demand Air or LCL rates. "
+                        "Confirm 100% all-in DDP to Baesa, Quezon City, Metro Manila 1106 (zero hidden Manila port THC, arrastre, "
+                        "customs, or trucking fees), transit days, and WhatsApp/Viber.\n"
+                        "- SMART PH/CN TONE: If the forwarder wrote Tagalog/Taglish (e.g. 'po', 'salamat', 'pwede', 'magkano'), mirror warm light PH-Taglish naturally. "
+                        "If they wrote pure English or are a Chinese Co., Ltd. page, reply in friendly, crisp International English with ZERO Tagalog words and ZERO Chinese characters.\n"
+                    )
+                elif fcl_policy == "air_lcl_fcl":
+                    fb_rules = (
+                        "- FACEBOOK MESSENGER PRO-BUYER RULES: this lead advertises Air + LCL + FCL. "
+                        "Ask or confirm Air rate/kg + volumetric divisor (÷5000 or ÷6000) + min kg, LCL rate/CBM (pro-rata?), "
+                        "and FCL 20ft/40ft/40HQ container rates as relevant. "
+                        "Confirm 100% all-in DDP to Baesa, Quezon City, Metro Manila 1106 (zero hidden Manila port THC, arrastre, "
+                        "customs, or trucking fees), transit days, Cargo Inspection (free/paid), Fragile Tape, and WhatsApp/Viber.\n"
+                        "- SMART PH/CN TONE: If the forwarder wrote Tagalog/Taglish (e.g. 'po', 'salamat', 'pwede', 'magkano'), mirror warm light PH-Taglish naturally. "
+                        "If they wrote pure English or are a Chinese Co., Ltd. page, reply in friendly, crisp International English with ZERO Tagalog words and ZERO Chinese characters.\n"
+                    )
+                else:
+                    fb_rules = (
+                        "- FACEBOOK MESSENGER PRO-BUYER RULES: Air Freight + LCL Sea Freight ONLY (never ask for FCL/20ft/40ft — this lead does not advertise FCL). "
                         "Confirm 100% all-in DDP to Baesa, Quezon City, Metro Manila 1106 (zero hidden Manila port THC, arrastre, customs, or trucking fees), "
                         "Air rate/kg + volumetric divisor (÷5000 or ÷6000) + min kg, LCL rate/CBM (pro-rata?), transit days, Cargo Inspection (free/paid), Fragile Tape, and WhatsApp/Viber.\n"
                         "- SMART PH/CN TONE: If the forwarder wrote Tagalog/Taglish (e.g. 'po', 'salamat', 'pwede', 'magkano'), mirror warm light PH-Taglish naturally. "
                         "If they wrote pure English or are a Chinese Co., Ltd. page, reply in friendly, crisp International English with ZERO Tagalog words and ZERO Chinese characters.\n"
                     )
+                alibaba_b2b_block = (
+                    "- ALIBABA B2B RULES: Always write full destination 'Baesa, Quezon City, Metro Manila 1106, Philippines' (NEVER abbreviate 'QC' alone!).\n"
+                    "- When confirming DDP or payment terms on Alibaba: keep written quotes on Alibaba chat, confirm 100% all-in DDP (customs, Manila port THC/arrastre, and delivery to Baesa, Quezon City 1106 with zero hidden destination fees), and ask if they support Alibaba Trade Assurance.\n"
+                    "- If the supplier or their Alibaba AI Assistant mentions an unrelated product card/listing, asks for a product link/quantity/postal code, or says 'add WhatsApp/WeChat': clarify to ignore the attached listing (our China supplier delivers general-cargo unbranded lighting fixtures to your China warehouse; recurring orders, postal code 1106) and ask for their standard Air/kg + LCL/CBM DDP rate sheet (or a human logistics specialist).\n"
+                    if channel == "alibaba"
+                    else fb_rules
                 )
                 prompt = (
                     f"Write ONE ultra-short, natural {chat_platform} chat reply (variation #{recipe['nonce']}-{attempt}) "
@@ -803,6 +891,7 @@ async def generate_unique_reply_with_meta(
                     last_our_outbound=last_our_out,
                     product_facts=load_product_facts_from_skill(extra_rules=extra_rules),
                     channel=channel,
+                    lead_service_modes=getattr(forwarder, "service_modes", "") or "",
                 )
                 if rev.get("text"):
                     final_text = rev["text"].strip()

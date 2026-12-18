@@ -59,6 +59,7 @@ async def init_db() -> None:
                 ("pre_drafted_opener", "ALTER TABLE forwarders ADD COLUMN pre_drafted_opener TEXT"),
                 ("pre_vetted_at", "ALTER TABLE forwarders ADD COLUMN pre_vetted_at DATETIME"),
                 ("chat_button_verified", "ALTER TABLE forwarders ADD COLUMN chat_button_verified BOOLEAN"),
+                ("attachments_json", "ALTER TABLE forwarders ADD COLUMN attachments_json TEXT DEFAULT '[]'"),
             ]
             for col_name, ddl in migrations:
                 if col_name not in existing_cols:
@@ -90,6 +91,8 @@ async def init_db() -> None:
                 ("wa_daily_limit", "ALTER TABLE app_settings ADD COLUMN wa_daily_limit INTEGER DEFAULT 12"),
                 ("wa_min_delay_sec", "ALTER TABLE app_settings ADD COLUMN wa_min_delay_sec INTEGER DEFAULT 90"),
                 ("wa_max_delay_sec", "ALTER TABLE app_settings ADD COLUMN wa_max_delay_sec INTEGER DEFAULT 180"),
+                ("twocaptcha_api_key", "ALTER TABLE app_settings ADD COLUMN twocaptcha_api_key VARCHAR(200) DEFAULT ''"),
+                ("twocaptcha_enabled", "ALTER TABLE app_settings ADD COLUMN twocaptcha_enabled BOOLEAN DEFAULT 1"),
             ]
             for col_name, ddl in s_migrations:
                 if col_name not in s_cols:

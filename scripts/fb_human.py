@@ -166,6 +166,67 @@ def human_click_locator(page, locator, timeout_ms: int = 4500) -> bool:
         return False
 
 
+def human_click_selector(page, selector: str, timeout_ms: int = 4500) -> bool:
+    """Trusted CDP click on the first visible match: Bézier hover, settle, mouse press/release (never JS .click())."""
+    try:
+        loc = page.locator(selector).first
+        return human_click_locator(page, loc, timeout_ms=timeout_ms)
+    except Exception:
+        return False
+
+
+def human_key(page, key: str, hold_ms: int | None = None) -> bool:
+    """Trusted keyboard press with a human down/up hold (60-140 ms default)."""
+    try:
+        page.keyboard.down(key)
+        page.wait_for_timeout(hold_ms if hold_ms is not None else random.randint(60, 140))
+        page.keyboard.up(key)
+        return True
+    except Exception:
+        return False
+
+
+def human_escape(page) -> bool:
+    return human_key(page, "Escape")
+
+
+def human_wheel_scroll(page, clicks: int = 3, direction: int = 1) -> None:
+    """Short decaying mouse-wheel burst with micro-pauses (bounded, no full-page jump)."""
+    try:
+        base = random.randint(120, 240)
+        sign = 1 if direction >= 0 else -1
+        for i in range(max(1, int(clicks))):
+            delta = max(18, int(base * (0.72 ** i))) * sign
+            page.mouse.wheel(0, delta)
+            page.wait_for_timeout(random.randint(45, 110))
+    except Exception:
+        pass
+
+
+def human_dwell(page, min_s: float = 2.0, max_s: float = 5.0) -> None:
+    """Reading dwell scaled to content, with subtle cursor drift via human_idle."""
+    human_idle(page, min_s, max_s)
+
+
+def human_goto(
+    page,
+    url: str,
+    reason: str = "",
+    wait_until: str = "domcontentloaded",
+    timeout: int = 40000,
+) -> bool:
+    """Pre-navigation human pause + settle for direct URL entries (use in-app clicks first when feasible)."""
+    try:
+        page.wait_for_timeout(random.randint(550, 1500))
+        if random.random() < 0.35:
+            human_wheel_scroll(page, clicks=random.randint(1, 2), direction=1)
+        page.goto(url, wait_until=wait_until, timeout=timeout)
+        page.wait_for_timeout(random.randint(1200, 2800))
+        return True
+    except Exception:
+        return False
+
+
 def human_idle(page, min_s: float = 2.0, max_s: float = 5.5) -> None:
     """Natural reading/watching pause with subtle small cursor drift instead of a dead-frozen pointer."""
     total_ms = int(random.uniform(min_s, max_s) * 1000)
@@ -421,22 +482,96 @@ def human_between_dm_break(page, min_s: int = 45, max_s: int = 115) -> int:
     return wait_s
 
 
+_AIR_MARKER_RE = re.compile(
+    r"(?:\bair\b|\bairfreight\b|(?:php\s*)?/\s*kg\b|\bper\s*kg\b|空运|空派|航空)",
+    re.IGNORECASE,
+)
+_LCL_MARKER_RE = re.compile(
+    r"(?:\blcl\b|\bless\s+than\s+container\b|\bconsolidat(?:ion|ed|e)\b|\bcbm\b|拼箱|散货)",
+    re.IGNORECASE,
+)
+_FCL_MARKER_RE = re.compile(
+    r"(?:\bfcl\b|\b(?:20|40)\s*(?:ft|feet|gp|hq|hc)\b|\b(?:20|40)\s*['′]|整柜|货柜|20尺|40尺)",
+    re.IGNORECASE,
+)
+_NEG_AIR_RE = re.compile(
+    r"(?:\b(?:no|not|without|never|don'?t|do not|doesn'?t|does not|excluding|except)\s+"
+    r"(?:air|airfreight|air\s+freight|air\s+cargo|air\s+express)\b"
+    r"|(?:不|无|没有|不做|不接|不含)\s*(?:空运|空派|航空))",
+    re.IGNORECASE,
+)
+_NEG_LCL_RE = re.compile(
+    r"(?:\b(?:no|not|without|never|don'?t|do not|doesn'?t|does not|excluding|except)\s+"
+    r"(?:lcl|less\s+than\s+container|consolidation|cbm)\b"
+    r"|(?:不|无|没有|不做|不接|不含)\s*(?:拼箱|散货))",
+    re.IGNORECASE,
+)
+_NEG_FCL_RE = re.compile(
+    r"(?:\b(?:no|not|without|never|don'?t|do not|doesn'?t|does not|excluding|except)\s+"
+    r"(?:fcl|20\s*(?:ft|gp|'|尺)|40\s*(?:ft|gp|hq|hc|'|尺)|containers?)\b"
+    r"|(?:不|无|没有|不做|不接|不含)\s*(?:整柜|20尺|40尺|货柜))",
+    re.IGNORECASE,
+)
+
+
+def _fb_include_fcl_enabled() -> bool:
+    return os.environ.get("FREIGHT_FB_INCLUDE_FCL", "1").strip().lower() not in ("0", "false", "no", "off")
+
+
 def detect_service_modes(text: str, include_fcl: bool = True) -> str:
-    """Tags a lead's advertised capabilities ('air,lcl', 'air', 'lcl', etc.)."""
-    low = (text or "").lower()
+    """Explicit-marker Air/LCL/FCL detector. Returns '' when no explicit marker matches (never guesses)."""
+    raw = text or ""
     modes: list[str] = []
-    if any(k in low for k in ("airfreight", "air freight", "air cargo", "air express", "air & sea", "air/sea", "空运", "/kg", "per kg")):
+    if _AIR_MARKER_RE.search(_NEG_AIR_RE.sub(" ", raw)):
         modes.append("air")
-    if any(k in low for k in ("lcl", "cbm", "sea cargo", "sea freight", "海运", "散货")):
+    if _LCL_MARKER_RE.search(_NEG_LCL_RE.sub(" ", raw)):
         modes.append("lcl")
-    if include_fcl and any(k in low for k in ("fcl", "20ft", "40ft", "40hq", "整柜")):
+    if include_fcl and _FCL_MARKER_RE.search(_NEG_FCL_RE.sub(" ", raw)):
         modes.append("fcl")
-    return ",".join(modes) if modes else ""
+    return ",".join(modes)
+
+
+def detect_fb_service_modes(text: str) -> str:
+    """Facebook channel detector: Air + LCL + FCL with negation guards (FREIGHT_FB_INCLUDE_FCL, default on)."""
+    return detect_service_modes(text, include_fcl=_fb_include_fcl_enabled())
 
 
 def detect_air_lcl_modes(text: str) -> str:
-    """Air Freight + LCL Sea Freight ONLY mode detector (strictly strips FCL)."""
+    """Air Freight + LCL Sea Freight ONLY mode detector (strictly strips FCL) — Alibaba/legacy callers."""
     return detect_service_modes(text, include_fcl=False)
+
+
+def probe_fb_reachability(page) -> dict[str, bool]:
+    """Read-only DOM probe: does the open FB Page expose a Message button/link or existing Messenger thread?"""
+    try:
+        data = page.evaluate(
+            """() => {
+              const main = document.querySelector('div[role="main"]') || document.body;
+              const out = { has_message_button: false, reachable_via_messenger: false, existing_thread: false };
+              const url = (location.href || '').toLowerCase();
+              out.existing_thread = url.indexOf('/messages/t/') !== -1;
+              if (!main) return out;
+              const els = Array.from(main.querySelectorAll('div[role="button"], a[role="button"], a[href]')).slice(0, 160);
+              for (const el of els) {
+                const label = ((el.getAttribute('aria-label') || el.innerText || '').trim()).split('\\n')[0].toLowerCase();
+                const href = (el.getAttribute('href') || '').toLowerCase();
+                if (href.indexOf('/messages/t/') !== -1 || href.indexOf('m.me/') !== -1) out.has_message_button = true;
+                if (!label || label.length > 42) continue;
+                if (label === 'message' || label === 'send message' || label === 'messenger' || label.indexOf('message ') === 0) {
+                  out.has_message_button = true;
+                }
+              }
+              out.reachable_via_messenger = out.has_message_button || out.existing_thread;
+              return out;
+            }"""
+        ) or {}
+        return {
+            "has_message_button": bool(data.get("has_message_button")),
+            "reachable_via_messenger": bool(data.get("reachable_via_messenger")),
+            "existing_thread": bool(data.get("existing_thread")),
+        }
+    except Exception:
+        return {"has_message_button": False, "reachable_via_messenger": False, "existing_thread": False}
 
 
 _REL_AGE_RE = re.compile(r"\b(\d{1,3})\s*(m|min|mins|h|hr|hrs|d|day|days|w|wk|wks|mo|mos|month|months|y|yr|yrs|year|years)\b", re.I)
@@ -562,7 +697,7 @@ def verify_freight_page(page, company_name: str) -> tuple[bool, str, str]:
 
     freight_hits = sum(1 for kw in FREIGHT_CORE_WORDS if kw in low)
     lane_hits = sum(1 for kw in CHINA_PH_LANE_WORDS if kw in low)
-    modes = detect_air_lcl_modes(low)
+    modes = detect_fb_service_modes(low)
 
     if freight_hits == 0:
         return False, "rejected_not_freight_business", ""
@@ -580,3 +715,130 @@ def detect_automated_bot_reply(last_text: str) -> str | None:
         if sig in low:
             return "away_auto_reply"
     return None
+
+
+# ---------------------------------------------------------------------------
+# L2 focused-human discovery helpers (search UI typing, pacing, session shape)
+# ---------------------------------------------------------------------------
+
+_SEARCH_FALLBACK_URLS = {
+    "pages": "https://www.facebook.com/search/pages/?{qs}",
+    "groups": "https://www.facebook.com/search/groups/?{qs}",
+    "posts": "https://www.facebook.com/search/posts/?{qs}",
+}
+
+
+def human_search_facebook(page, query: str, surface: str = "pages") -> bool:
+    """
+    L2: types the query into Facebook's visible search box with human_type + trusted Enter.
+    Falls back to the direct surface search URL ONLY if the UI input is missing/unusable.
+    Returns True when UI-typed search succeeded, False when the URL fallback was used.
+    FILL: verify live — search input selectors on the current FB Chrome profile.
+    """
+    q = (query or "").strip()
+    if not q:
+        return False
+    try:
+        if "facebook.com" not in (page.url or "").lower():
+            page.goto("https://www.facebook.com/", wait_until="domcontentloaded", timeout=35000)
+            human_idle(page, 1.2, 2.4)
+        search_selectors = (
+            'div[role="banner"] input[aria-label*="Search" i]',
+            'div[role="banner"] input[placeholder*="Search" i]',
+            'input[placeholder*="Search Facebook" i]',
+            'input[type="search"]',
+            'input[name="q"]',
+        )
+        for sel in search_selectors:
+            try:
+                loc = page.locator(sel).first
+                if loc.count() <= 0 or not loc.is_visible():
+                    continue
+                if not human_click_locator(page, loc, timeout_ms=2500):
+                    continue
+                page.wait_for_timeout(random.randint(250, 550))
+                human_type(page, q)
+                page.wait_for_timeout(random.randint(350, 800))
+                human_key(page, "Enter")
+                try:
+                    page.wait_for_url("**/search/**", timeout=9000)
+                except Exception:
+                    page.wait_for_timeout(1500)
+                cur = (page.url or "").lower()
+                if "/search/" in cur:
+                    human_idle(page, 1.0, 2.2)
+                    return True
+            except Exception:
+                continue
+    except Exception:
+        pass
+    try:
+        from urllib.parse import urlencode
+
+        qs = urlencode({"q": q})
+        url = _SEARCH_FALLBACK_URLS.get(surface, _SEARCH_FALLBACK_URLS["pages"]).format(qs=qs)
+        human_goto(page, url, reason=f"search_fallback_{surface}")
+    except Exception:
+        pass
+    return False
+
+
+class HumanSessionPacer:
+    """
+    L2 session shape: bounded UI actions, occasional 8-25s micro-breaks, short 30-90s
+    breathers every 4-6 pageviews, and a random 4-12 minute session ceiling.
+    Never clicks likes/comments/follows/joins/Messenger; pacing only.
+    """
+
+    def __init__(
+        self,
+        max_actions: int = 30,
+        session_min_s: float = 240.0,
+        session_max_s: float = 720.0,
+        log_fn=None,
+    ):
+        self.max_actions = int(max_actions)
+        self.actions = 0
+        self.views = 0
+        self.session_min_s = float(session_min_s)
+        self.session_max_s = float(session_max_s)
+        self.session_limit_s = random.uniform(self.session_min_s, self.session_max_s)
+        self.started_at = time.monotonic()
+        self._next_break = random.randint(4, 6)
+        self.log_fn = log_fn
+
+    def can_act(self) -> bool:
+        if self.actions >= self.max_actions:
+            return False
+        return (time.monotonic() - self.started_at) < self.session_limit_s
+
+    def note_action(self) -> None:
+        self.actions += 1
+
+    def elapsed_s(self) -> float:
+        return time.monotonic() - self.started_at
+
+    def after_page(self, page) -> None:
+        """Call after finishing a Page/result view: micro-break chance + periodic short breather."""
+        self.views += 1
+        try:
+            if self.views >= self._next_break:
+                wait_s = random.uniform(30.0, 90.0)
+                if self.log_fn:
+                    try:
+                        self.log_fn(f"  [PACING] short human break {wait_s:.0f}s after {self.views} pageviews.")
+                    except Exception:
+                        pass
+                human_idle(page, wait_s, wait_s + 1.0)
+                self.views = 0
+                self._next_break = random.randint(4, 6)
+            elif random.random() < 0.10:
+                wait_s = random.uniform(8.0, 25.0)
+                if self.log_fn:
+                    try:
+                        self.log_fn(f"  [PACING] micro-break {wait_s:.0f}s.")
+                    except Exception:
+                        pass
+                human_idle(page, wait_s, wait_s + 0.5)
+        except Exception:
+            pass

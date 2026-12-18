@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Bot, CheckCircle2, Mail, MessageSquare, Package, QrCode, Save, Search, Send, Shield, XCircle } from "lucide-react";
+import { Bot, CheckCircle2, KeyRound, Mail, MessageSquare, Package, QrCode, Save, Search, Send, Shield, XCircle } from "lucide-react";
 import { api, AppSettings, Campaign } from "../api/client";
 import { WaybillStrip } from "../components/WaybillStrip";
 
@@ -83,6 +83,21 @@ export const SettingsPage: React.FC = () => {
         ok: Boolean(r.ok),
         text: r.ok ? "Telegram test alert delivered." : `Telegram Error: ${r.error}`,
       }),
+  });
+
+  const testTwoCaptchaMut = useMutation({
+    mutationFn: async () => {
+      await api.updateSettings(form);
+      return api.testTwoCaptcha();
+    },
+    onSuccess: (r) =>
+      setTestResult({
+        ok: Boolean(r.ok),
+        text: r.ok
+          ? `2Captcha connected — balance $${Number(r.balance ?? 0).toFixed(4)}`
+          : `2Captcha Error: ${r.error}`,
+      }),
+    onError: (e: Error) => setTestResult({ ok: false, text: `2Captcha Error: ${e.message}` }),
   });
 
   const syncBlocklistMut = useMutation({
@@ -695,6 +710,54 @@ export const SettingsPage: React.FC = () => {
           </section>
         </div>
       </div>
+
+      {/* 2Captcha Auto-Solver */}
+      <section className="manifest-panel space-y-3.5 p-5">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-rule pb-3">
+          <div className="flex items-center gap-2">
+            <KeyRound className="h-4 w-4 text-harbor" strokeWidth={1.75} />
+            <h2 className="text-sm font-semibold text-hull">2Captcha Auto-Solver (Alibaba CAPTCHA 2.0)</h2>
+          </div>
+          <button
+            onClick={() => testTwoCaptchaMut.mutate()}
+            disabled={testTwoCaptchaMut.isPending}
+            className="manifest-btn-secondary !min-h-[32px] !py-1"
+          >
+            Test 2Captcha Connection
+          </button>
+        </div>
+        <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-3">
+          <div className="sm:col-span-2">
+            <label htmlFor="twocaptcha-key" className="manifest-label">
+              API Key (api.2captcha.com)
+            </label>
+            <input
+              id="twocaptcha-key"
+              type="password"
+              value={form.twocaptcha_api_key || ""}
+              onChange={(e) => setForm({ ...form, twocaptcha_api_key: e.target.value })}
+              placeholder="32-char 2Captcha API key"
+              className="manifest-input font-mono"
+            />
+          </div>
+          <label className="flex cursor-pointer items-start gap-2 self-end pb-1 text-xs text-hull">
+            <input
+              type="checkbox"
+              checked={form.twocaptcha_enabled ?? true}
+              onChange={(e) => setForm({ ...form, twocaptcha_enabled: e.target.checked })}
+              className="mt-0.5 h-3.5 w-3.5 rounded-sm border-rule accent-[#0F6B6B]"
+            />
+            <span>
+              <strong>Auto-solve verification gates:</strong> scripts ask the backend to solve Alibaba slider/verification gates;
+              failures fall back to the existing pause + Telegram alert.
+            </span>
+          </label>
+        </div>
+        <p className="text-[11px] leading-relaxed text-ink-muted">
+          The API key stays in the backend. Chrome/Playwright scripts call <code className="font-mono">POST /api/twocaptcha/solve</code> and
+          inject the returned tokens; login walls are never auto-solved.
+        </p>
+      </section>
     </div>
   );
 };

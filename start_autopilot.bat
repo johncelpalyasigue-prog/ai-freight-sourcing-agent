@@ -32,6 +32,27 @@ if /I "%CHANNEL_MODE%"=="fb" (
     if exist "data\alibaba_paused.flag" del /q "data\alibaba_paused.flag" >nul 2>&1
 )
 
+rem Auto-use the OpenHop local proxy when listening (Chromium ignores shell HTTP_PROXY on Windows).
+rem When OpenHop is up, bridge Chrome through scripts\doh_proxy.py so *.en.alibaba.com
+rem storefronts resolve to live Akamai edges over DoH instead of dead router-DNS IPs.
+if not defined FREIGHT_CHROME_PROXY (
+    netstat -ano | findstr /C:"127.0.0.1:41987" | findstr /I "LISTENING" >nul 2>&1
+    if not errorlevel 1 (
+        netstat -ano | findstr /C:"127.0.0.1:41988" | findstr /I "LISTENING" >nul 2>&1
+        if errorlevel 1 (
+            start "FreightDoHProxy" /min "backend\.venv\Scripts\python.exe" "scripts\doh_proxy.py"
+            timeout /t 2 /nobreak >nul
+        )
+        netstat -ano | findstr /C:"127.0.0.1:41988" | findstr /I "LISTENING" >nul 2>&1
+        if not errorlevel 1 set "FREIGHT_CHROME_PROXY=http://127.0.0.1:41988"
+    )
+    if not defined FREIGHT_CHROME_PROXY (
+        netstat -ano | findstr /C:"127.0.0.1:41987" | findstr /I "LISTENING" >nul 2>&1
+        if not errorlevel 1 set "FREIGHT_CHROME_PROXY=http://127.0.0.1:41987"
+    )
+)
+if defined FREIGHT_CHROME_PROXY echo [PROXY] Chrome will use %FREIGHT_CHROME_PROXY%
+
 if not exist "backend\.venv\Scripts\uvicorn.exe" (
     echo [0/4] Setting up Python virtual environment...
     if not exist "backend\.venv\Scripts\python.exe" (

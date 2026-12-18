@@ -31,6 +31,27 @@ if /I "%CHANNEL_MODE%"=="fb" (
     if exist "data\alibaba_paused.flag" del /q "data\alibaba_paused.flag" >nul 2>&1
 )
 
+rem Auto-use the OpenHop local proxy when listening (Chromium ignores shell HTTP_PROXY on Windows).
+rem When OpenHop is up, bridge Chrome through scripts\doh_proxy.py so *.en.alibaba.com
+rem storefronts resolve to live Akamai edges over DoH instead of dead router-DNS IPs.
+if not defined FREIGHT_CHROME_PROXY (
+    netstat -ano | findstr /C:"127.0.0.1:41987" | findstr /I "LISTENING" >nul 2>&1
+    if not errorlevel 1 (
+        netstat -ano | findstr /C:"127.0.0.1:41988" | findstr /I "LISTENING" >nul 2>&1
+        if errorlevel 1 (
+            start "FreightDoHProxy" /min "backend\.venv\Scripts\python.exe" "scripts\doh_proxy.py"
+            timeout /t 2 /nobreak >nul
+        )
+        netstat -ano | findstr /C:"127.0.0.1:41988" | findstr /I "LISTENING" >nul 2>&1
+        if not errorlevel 1 set "FREIGHT_CHROME_PROXY=http://127.0.0.1:41988"
+    )
+    if not defined FREIGHT_CHROME_PROXY (
+        netstat -ano | findstr /C:"127.0.0.1:41987" | findstr /I "LISTENING" >nul 2>&1
+        if not errorlevel 1 set "FREIGHT_CHROME_PROXY=http://127.0.0.1:41987"
+    )
+)
+if defined FREIGHT_CHROME_PROXY echo [PROXY] Chrome will use %FREIGHT_CHROME_PROXY%
+
 if not exist "backend\.venv\Scripts\python.exe" (
     echo [Setup 1/3] Creating Python virtual environment and installing packages...
     python -m venv backend\.venv
@@ -55,25 +76,25 @@ if not exist "frontend\dist\index.html" (
 
 echo.
 if /I not "%CHANNEL_MODE%"=="alibaba" (
-    echo [1/4] Launching dedicated Facebook Chrome (CDP :9222)...
+    echo [1/4] Launching dedicated Facebook Chrome (CDP :9222^)...
     call "%~dp0launch_fb_browser.bat"
     timeout /t 2 /nobreak >nul
 ) else (
-    echo [1/4] Skipping Facebook Chrome (Alibaba-only mode).
+    echo [1/4] Skipping Facebook Chrome (Alibaba-only mode^).
 )
 
 if /I not "%CHANNEL_MODE%"=="fb" (
-    echo [2/4] Launching dedicated Alibaba Chrome (CDP :9223)...
+    echo [2/4] Launching dedicated Alibaba Chrome (CDP :9223^)...
     call "%~dp0launch_alibaba_browser.bat"
     timeout /t 2 /nobreak >nul
 ) else (
-    echo [2/4] Skipping Alibaba Chrome (Facebook-only mode).
+    echo [2/4] Skipping Alibaba Chrome (Facebook-only mode^).
 )
 
 echo [3/4] Starting FreightAgent PH Backend ^& Dashboard (:8000)...
 for /f "tokens=5" %%a in ('netstat -ano ^| findstr ":8000 " ^| findstr "LISTENING"') do taskkill /F /PID %%a >nul 2>&1
 timeout /t 1 /nobreak >nul
-start "FreightAgent PH Server" cmd /k "cd /d ""%~dp0backend"" && .venv\Scripts\uvicorn.exe app.main:app --host 127.0.0.1 --port 8000"
+start "FreightAgent PH Server" /D "%~dp0backend" cmd /k ".venv\Scripts\uvicorn.exe app.main:app --host 127.0.0.1 --port 8000"
 timeout /t 4 /nobreak >nul
 start "" http://127.0.0.1:8000
 
@@ -83,3 +104,7 @@ set NO_PROXY=127.0.0.1,localhost
 set TZ=Asia/Manila
 set CLOUD_TELEGRAM_POLLER=1
 backend\.venv\Scripts\python.exe scripts\cloud_scheduler.py --channel %CHANNEL_MODE%
+if errorlevel 1 (
+    echo [ERROR] cloud_scheduler.py exited with an error.
+    pause
+)

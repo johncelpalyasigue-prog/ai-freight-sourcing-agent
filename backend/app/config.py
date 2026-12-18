@@ -52,6 +52,9 @@ class EnvSettings(BaseSettings):
     search_provider: str = "duckduckgo"
     search_api_key: str = ""
 
+    twocaptcha_api_key: str = ""
+    twocaptcha_enabled: bool = True
+
     dry_run_mode: bool = True
     automation_paused: bool = False
     fb_enabled: bool = True

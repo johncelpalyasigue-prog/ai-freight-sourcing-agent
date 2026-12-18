@@ -2,6 +2,8 @@
 setlocal
 set "PROFILE_DIR=C:\SBAutomation\FreightAlibaba"
 set "CHROME_EXE=C:\Program Files\Google\Chrome\Application\chrome.exe"
+set "PROXY_ARG="
+if defined FREIGHT_CHROME_PROXY set "PROXY_ARG=--proxy-server=%FREIGHT_CHROME_PROXY%"
 
 if not exist "%PROFILE_DIR%" (
     mkdir "%PROFILE_DIR%"
@@ -22,4 +24,4 @@ if not errorlevel 1 set "START_URL="
 if exist "%PROFILE_DIR%\Default\Last Session" set "START_URL="
 if exist "%PROFILE_DIR%\Default\Current Session" set "START_URL="
 
-start "" "%CHROME_EXE%" --user-data-dir="%PROFILE_DIR%" --remote-debugging-port=9223 --no-first-run --restore-last-session %START_URL%
+start "" "%CHROME_EXE%" --user-data-dir="%PROFILE_DIR%" --remote-debugging-port=9223 --no-first-run --restore-last-session %PROXY_ARG% %START_URL%

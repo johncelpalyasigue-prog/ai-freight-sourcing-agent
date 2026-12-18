@@ -18,6 +18,7 @@ deterministic Python browser scripts execute harvesting or cold outreach:
 from __future__ import annotations
 
 import json
+import os
 import re
 from typing import Any
 
@@ -29,31 +30,37 @@ from app.models import AppSettings, Forwarder
 from app.services.llm_client import _make_client
 
 _BANNED_QUERY_TERMS = (
-    "fcl", "20ft", "40ft", "40hq", "40hc", "container",
     "led", "lighting", "fixture", "inspection", " hc ",
     "dubai", "uae", "nigeria", "ghana", "kenya", "jamaica",
     "usa", "united states", "canada", "uk", "europe", "india",
     "pakistan", "australia", "singapore", "malaysia", "thailand", "vietnam", "indonesia",
+)
+_BANNED_FCL_QUERY_TERMS = (
+    "fcl", "20ft", "40ft", "40hq", "40hc", "20gp", "40gp", "container", "整柜", "货柜", "20尺", "40尺",
 )
 _PH_LANE_TERMS = (
     "philippines", "philippine", "manila", "ph", "cebu", "binondo", "pasay", "quezon", "divisoria",
     "菲律宾", "马尼拉", "宿务", "达沃",
 )
 _FREIGHT_TERMS = (
-    "air", "lcl", "sea", "cargo", "freight", "forwarder", "ddp", "shipping", "consolidat",
-    "logistics", "logistical", "supply chain", "php/cbm", "php/kg",
-    "双清", "海运", "空运", "货代", "物流", "供应链", "国际", "专线", "门到门",
+    "air", "lcl", "fcl", "sea", "cargo", "freight", "forwarder", "ddp", "shipping", "consolidat",
+    "logistics", "logistical", "supply chain", "php/cbm", "php/kg", "container",
+    "双清", "海运", "空运", "货代", "物流", "供应链", "国际", "专线", "门到门", "拼箱", "整柜", "货柜",
 )
 
 FALLBACK_FB_QUERIES = [
+    "China to Philippines FCL 20ft 40ft container forwarder",
+    "40HQ container shipping China to Manila door to door",
+    "China to Philippines FCL DDP forwarder",
+    "中国到菲律宾 整柜 海运 双清",
+    "菲律宾 20尺 40尺 货柜 海运",
+    "China to Manila LCL consolidation per CBM",
+    "China to Philippines LCL sea freight door to door",
+    "Guangzhou consolidation warehouse Philippines LCL",
+    "中国到菲律宾 拼箱 海运 散货",
     "Guangzhou to Manila air cargo door to door",
-    "PHP/CBM China Philippines door to door",
     "Guangzhou Supply Chain Philippines DDP",
-    "China-Philippines DDP 国际",
-    "China to Manila LCL DDP sea freight",
-    "Yiwu to Manila cargo forwarder DDP",
-    "Shenzhen to Manila air freight DDP",
-    "China to Philippines air cargo per kg",
+    "China to Manila sea freight per CBM",
 ]
 
 FALLBACK_ALIBABA_QUERIES = [
@@ -93,8 +100,18 @@ def validate_ai_search_query(query: str, channel: str = "facebook") -> bool:
     if len(q) < min_len or len(q) > 75:
         return False
     low = f" {q.lower()} "
-    if any(bad in low for bad in _BANNED_QUERY_TERMS):
-        return False
+    banned_terms = list(_BANNED_QUERY_TERMS)
+    fb_fcl_allowed = channel in ("facebook", "fb") and os.environ.get(
+        "FREIGHT_FB_INCLUDE_FCL", "1"
+    ).strip().lower() not in ("0", "false", "no", "off")
+    if not fb_fcl_allowed:
+        banned_terms.extend(_BANNED_FCL_QUERY_TERMS)
+    for bad in banned_terms:
+        if re.search(rf"[\u4e00-\u9fff]", bad):
+            if bad in q:
+                return False
+        elif bad in low:
+            return False
     if re.search(r"\bhc\b", q, re.I):
         return False
     has_ph = any(
@@ -170,20 +187,38 @@ async def propose_search_queries(
             "rationale": "LLM key not configured; using curated PH-lane rotation.",
         }
 
+    fcl_allowed = channel in ("facebook", "fb") and os.environ.get(
+        "FREIGHT_FB_INCLUDE_FCL", "1"
+    ).strip().lower() not in ("0", "false", "no", "off")
     system_prompt = (
         "You are a senior China-to-Philippines freight sourcing strategist for an importer in Baesa, Quezon City.\n"
-        "Generate fresh, realistic search queries to discover genuine China-to-Philippines DDP Airfreight and LCL Sea Freight forwarders.\n"
+        "Generate fresh, realistic search queries to discover genuine China-to-Philippines DDP forwarders.\n"
         "STRICT RULES:\n"
         "- Return ONLY valid JSON: {\"queries\": [\"...\", \"...\"], \"rationale\": \"1 short sentence\"}\n"
-        "- Produce 1 Airfreight-focused query + 1 LCL/door-to-door sea cargo query.\n"
-        "- MUST target China -> Philippines / Manila / Pasay / Binondo / Cebu lane (origin hubs: China, Guangzhou, Shenzhen, Yiwu, Quanzhou, Xiamen).\n"
-        "- NEVER include FCL, 20ft, 40ft, 40HQ, container, LED, lighting, inspection, HC, or any non-PH country.\n"
-        "- Keep each query short (4-8 words), natural like what freight forwarders post on "
+        + (
+            "- Mix the requested queries across FCL (20ft/40ft/40HQ container), LCL consolidation per CBM, and Airfreight per kg — at least one FCL-focused and one LCL-focused query when count >= 2.\n"
+            "- FCL/20ft/40ft/40HQ/container terms ARE allowed and encouraged on Facebook.\n"
+            if fcl_allowed
+            else "- Produce 1 Airfreight-focused query + 1 LCL/door-to-door sea cargo query.\n"
+            "- NEVER include FCL, 20ft, 40ft, 40HQ, container, LED, lighting, inspection, HC, or any non-PH country.\n"
+        )
+        + "- MUST target China -> Philippines / Manila / Pasay / Binondo / Cebu lane (origin hubs: China, Guangzhou, Shenzhen, Yiwu, Quanzhou, Xiamen).\n"
+        + (
+            ""
+            if fcl_allowed
+            else "- NEVER include LED, lighting, inspection, HC, or any non-PH country.\n"
+        )
+        + (
+            "- On Facebook, NEVER include LED, lighting, inspection, HC, or any non-PH country.\n"
+            if fcl_allowed
+            else ""
+        )
+        + "- Keep each query short (4-8 words), natural like what freight forwarders post on "
         f"{'Alibaba.com' if channel == 'alibaba' else 'Facebook Groups & Pages'}.\n"
         + (
             "- On Facebook, high-value direct Chinese Guangzhou/Shenzhen forwarders often name pages with bilingual/Chinese patterns like "
-            "'China-Philippines DDP 国际', 'Guangzhou Supply Chain', '供应链', 'PHP/CBM', '中国到菲律宾双清专线', or 'Global Logistical' — include those styles when diversifying!\n"
-            if channel == "facebook"
+            "'China-Philippines DDP 国际', 'Guangzhou Supply Chain', '供应链', 'PHP/CBM', '中国到菲律宾双清专线', '整柜 海运', or 'Global Logistical' — include those styles when diversifying!\n"
+            if channel in ("facebook", "fb")
             else ""
         )
         + "- Do NOT repeat any recently used query."

@@ -27,6 +27,7 @@ from fb_human import (
 )
 from fb_lock import current_lock_owner, fb_browser_lock
 from fb_safety import is_automation_paused
+import fb_stealth_guard
 
 ROOT = Path(__file__).resolve().parents[1]
 DATA_DIR = ROOT / "data"
@@ -87,7 +88,11 @@ def mute_videos(page) -> None:
         pass
 
 
-def run_organic_session(cdp_url: str, fast_test: bool = False) -> dict[str, Any]:
+def run_organic_session(
+    cdp_url: str,
+    fast_test: bool = False,
+    api_base: str = "http://127.0.0.1:8000",
+) -> dict[str, Any]:
     paused, p_src = is_automation_paused(channel="facebook")
     if paused and not fast_test:
         log_live(f"Global Pause active ({p_src}). Skipping organic session.")
@@ -107,6 +112,7 @@ def run_organic_session(cdp_url: str, fast_test: bool = False) -> dict[str, Any]
     reel_min_s, reel_max_s = (5.0, 7.0) if fast_test else (12.0, 22.0)
 
     checkpoint_hit = False
+    stealth_triggered = False
     with sync_playwright() as p:
         browser = p.chromium.connect_over_cdp(cdp_url, timeout=30000)
         ctx = browser.contexts[0]
@@ -114,13 +120,26 @@ def run_organic_session(cdp_url: str, fast_test: bool = False) -> dict[str, Any]
 
         log_live(f"Starting read-only organic session (feed_scrolls={feed_scrolls}, reels={reels_count}) ...")
         human_return_home(page, scroll_once=False)
-        if detect_checkpoint(page):
+        guard_reason = fb_stealth_guard.guard_page(
+            page, api_base=api_base, job="fb_organic_activity", log_fn=log_live
+        )
+        if guard_reason:
+            stealth_triggered = True
+            checkpoint_hit = True
+        elif detect_checkpoint(page):
             checkpoint_hit = True
         else:
             # 1. Browse News Feed passively with inertial scroll & reading pauses
             for i in range(feed_scrolls):
                 human_scroll(page, steps=1, allow_scrollback=True)
                 human_idle(page, 1.8 if fast_test else 3.2, 3.0 if fast_test else 6.8)
+                guard_reason = fb_stealth_guard.guard_page(
+                    page, api_base=api_base, job="fb_organic_activity", log_fn=log_live
+                )
+                if guard_reason:
+                    stealth_triggered = True
+                    checkpoint_hit = True
+                    break
                 if detect_checkpoint(page):
                     checkpoint_hit = True
                     break
@@ -129,7 +148,13 @@ def run_organic_session(cdp_url: str, fast_test: bool = False) -> dict[str, Any]
             # 2. Navigate to Reels via real mouse click and watch 1-2 muted Reels
             clicked_reels = human_open_reels(page)
             log_live(f"Opened Reels (via_ui_click={clicked_reels}, url={(page.url or '')[:60]}).")
-            for idx in range(reels_count):
+            guard_reason = fb_stealth_guard.guard_page(
+                page, api_base=api_base, job="fb_organic_activity", log_fn=log_live
+            )
+            if guard_reason:
+                stealth_triggered = True
+                checkpoint_hit = True
+            for idx in range(reels_count if not checkpoint_hit else 0):
                 if detect_checkpoint(page):
                     checkpoint_hit = True
                     break
@@ -137,6 +162,13 @@ def run_organic_session(cdp_url: str, fast_test: bool = False) -> dict[str, Any]
                 watch_s = random.uniform(reel_min_s, reel_max_s)
                 log_live(f"  Watching Reel {idx + 1}/{reels_count} for {watch_s:.1f}s (muted, read-only) ...")
                 human_idle(page, watch_s * 0.9, watch_s)
+                guard_reason = fb_stealth_guard.guard_page(
+                    page, api_base=api_base, job="fb_organic_activity", log_fn=log_live
+                )
+                if guard_reason:
+                    stealth_triggered = True
+                    checkpoint_hit = True
+                    break
                 if idx + 1 < reels_count:
                     next_btn = page.locator('div[aria-label*="Next card" i], div[aria-label*="Next video" i]').first
                     if next_btn.count() > 0 and human_click_locator(page, next_btn, timeout_ms=2000):
@@ -155,7 +187,11 @@ def run_organic_session(cdp_url: str, fast_test: bool = False) -> dict[str, Any]
         state["account_pause_until"] = pause_dt
         save_state(state)
         log_live(f"CHECKPOINT HIT during organic browse — paused 24h until {pause_dt}")
-        return {"status": "checkpoint_paused", "checkpoint_hit": True}
+        return {
+            "status": "checkpoint_paused",
+            "checkpoint_hit": True,
+            "stealth_guard": stealth_triggered,
+        }
 
     return {"status": "completed", "feed_scrolls": feed_scrolls, "reels_watched": reels_count}
 
@@ -163,6 +199,7 @@ def run_organic_session(cdp_url: str, fast_test: bool = False) -> dict[str, Any]
 def main() -> None:
     parser = argparse.ArgumentParser(description="Zero-AI Organic Facebook Activity (Feed + Reels)")
     parser.add_argument("--cdp", default="http://127.0.0.1:9222")
+    parser.add_argument("--api", default="http://127.0.0.1:8000")
     parser.add_argument("--jitter", action="store_true", help="Random 30-420s startup delay for natural cron rhythm")
     parser.add_argument("--fast-test", action="store_true", help="Short smoke-test session (~25s total)")
     args = parser.parse_args()
@@ -177,7 +214,7 @@ def main() -> None:
             owner = current_lock_owner() or {}
             log_live(f"Skipped: Chrome CDP is busy with '{owner.get('job', 'another job')}' (PID {owner.get('pid')}).")
             return
-        run_organic_session(args.cdp, fast_test=args.fast_test)
+        run_organic_session(args.cdp, fast_test=args.fast_test, api_base=args.api)
 
 
 if __name__ == "__main__":

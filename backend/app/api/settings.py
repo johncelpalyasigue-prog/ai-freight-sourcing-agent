@@ -6,12 +6,25 @@ from sqlalchemy.orm import selectinload
 from app.config import DATA_DIR
 from app.database import get_db
 from app.models import Forwarder, ForwarderState
-from app.schemas import CampaignOut, ChannelModeRequest, DashboardStatsOut, SettingsOut, SettingsUpdate
+from app.schemas import (
+    CampaignOut,
+    ChannelModeRequest,
+    DashboardStatsOut,
+    SettingsOut,
+    SettingsUpdate,
+    TwoCaptchaSolveRequest,
+)
 from app.services.bootstrap import get_or_create_active_campaign, get_or_create_settings
 from app.services.email_engine import get_today_sent_count, poll_imap_replies, test_email_connection
 from app.services.llm_client import test_llm_connection
 from app.services.scheduler import process_outreach_queue_tick
 from app.services.telegram_bot import send_telegram_message
+from app.services.twocaptcha import (
+    MAX_SOLVE_WAIT_SEC,
+    TwoCaptchaError,
+    solve_task,
+    test_twocaptcha_connection,
+)
 
 router = APIRouter(prefix="/api", tags=["settings-and-controls"])
 PAUSE_FLAG_FILE = DATA_DIR / "automation_paused.flag"
@@ -131,6 +144,41 @@ async def api_test_telegram(db: AsyncSession = Depends(get_db)):
         settings,
         "<b>✅ Freight Forwarder Automation Agent Connected!</b>\nTelegram alerts for qualified China-to-PH forwarder quotes are active.",
     )
+
+
+@router.post("/settings/test-twocaptcha")
+async def api_test_twocaptcha(db: AsyncSession = Depends(get_db)):
+    settings = await get_or_create_settings(db)
+    return await test_twocaptcha_connection(settings)
+
+
+@router.post("/twocaptcha/solve")
+async def api_twocaptcha_solve(payload: TwoCaptchaSolveRequest, db: AsyncSession = Depends(get_db)):
+    """Solves a 2Captcha task with the stored key and returns the solution object.
+
+    Scripts post page-derived task dicts here; the API key never leaves the backend.
+    """
+    settings = await get_or_create_settings(db)
+    key = (getattr(settings, "twocaptcha_api_key", "") or "").strip()
+    if not bool(getattr(settings, "twocaptcha_enabled", True)) or not key:
+        return {
+            "ok": False,
+            "disabled": True,
+            "solution": None,
+            "error": "2Captcha auto-solver is disabled or API key is not set",
+        }
+    try:
+        solution = await solve_task(key, payload.task, max_wait_sec=payload.timeout_sec or MAX_SOLVE_WAIT_SEC)
+    except TwoCaptchaError as exc:
+        return {
+            "ok": False,
+            "disabled": False,
+            "solution": None,
+            "error": str(exc),
+            "code": exc.code,
+            "error_code": exc.error_code,
+        }
+    return {"ok": True, "disabled": False, "solution": solution, "error": None}
 
 
 @router.post("/scheduler/pause")

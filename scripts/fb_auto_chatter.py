@@ -17,14 +17,22 @@ import httpx
 from playwright.sync_api import sync_playwright
 from fb_contacts import format_contact_summary, scrape_fb_page_contacts_deep
 from fb_lock import current_lock_owner, fb_browser_lock
+import fb_media
+import fb_stealth_guard
 from fb_human import (
+    HumanSessionPacer,
     check_fb_page_activity,
     get_warmup_daily_cap,
     human_between_dm_break,
     human_click_locator,
     human_click_point,
+    human_dwell,
+    human_escape,
+    human_goto,
     human_read_page,
     human_return_home,
+    human_scroll,
+    human_search_facebook,
     human_type,
     human_warmup_browse,
     verify_freight_page,
@@ -198,15 +206,33 @@ def detect_checkpoint(page) -> bool:
 
 
 def dismiss_modals(page) -> None:
+    """Trusted-CDP dismiss of login/notification modals; falls back to Escape, never JS .click()."""
+    clicked = False
     try:
-        page.evaluate("""() => {
-          for (const btn of document.querySelectorAll('div[role="button"], button')) {
-            const t = (btn.innerText || '').trim().toLowerCase();
-            if (t === 'dismiss' || t === 'not now') btn.click();
-          }
-        }""")
+        selectors = (
+            'div[role="dialog"] div[role="button"]:has-text("Dismiss")',
+            'div[role="dialog"] div[role="button"]:has-text("Not Now")',
+            'div[role="dialog"] div[role="button"]:has-text("Not now")',
+            'div[role="dialog"] button:has-text("Dismiss")',
+            'div[role="dialog"] div[role="button"][aria-label*="Dismiss" i]',
+            'div[role="dialog"] div[role="button"][aria-label*="Not now" i]',
+        )
+        for sel in selectors:
+            loc = page.locator(sel).first
+            if loc.count() > 0 and loc.is_visible():
+                if human_click_locator(page, loc, timeout_ms=1500):
+                    clicked = True
+                    page.wait_for_timeout(random.randint(300, 700))
+                    break
     except Exception:
-        pass
+        clicked = False
+    if not clicked:
+        try:
+            if page.locator('div[role="dialog"]').count() > 0:
+                human_escape(page)
+                page.wait_for_timeout(random.randint(250, 600))
+        except Exception:
+            pass
 
 
 def scrape_page_contacts(page) -> dict[str, str]:
@@ -433,7 +459,10 @@ def try_send_messenger_from_page(page, message_text: str, live: bool, claim_fn=N
         claim_fn()
 
     if not human_click_locator(page, box, timeout_ms=4000):
-        box.click()
+        page.wait_for_timeout(random.randint(250, 550))
+        if not human_click_locator(page, box, timeout_ms=3000):
+            log_live("  [click_failed] composer click missed — skipping.")
+            return False, "composer_click_failed"
     page.keyboard.press("Control+A")
     page.keyboard.press("Backspace")
     page.wait_for_timeout(300)
@@ -458,8 +487,8 @@ def try_send_via_direct_thread(
 ) -> tuple[bool, str]:
     """Fallback: opens https://www.facebook.com/messages/t/<page_id> directly (works even when Page header hides Message)."""
     thread_url = f"https://www.facebook.com/messages/t/{page_id}"
-    page.goto(thread_url, wait_until="domcontentloaded", timeout=45000)
-    page.wait_for_timeout(2500)
+    if not human_goto(page, thread_url, reason="direct_thread"):
+        return False, "direct_thread_nav_failed"
     dismiss_modals(page)
     close_floating_chat_popups(page)
 
@@ -503,7 +532,10 @@ def try_send_via_direct_thread(
         claim_fn()
 
     if not human_click_locator(page, box, timeout_ms=4000):
-        box.click()
+        page.wait_for_timeout(random.randint(250, 550))
+        if not human_click_locator(page, box, timeout_ms=3000):
+            log_live("  [click_failed] direct-thread composer click missed — skipping.")
+            return False, "composer_click_failed"
     page.keyboard.press("Control+A")
     page.keyboard.press("Backspace")
     page.wait_for_timeout(300)
@@ -523,33 +555,6 @@ def try_send_via_direct_thread(
     return True, "messenger_direct_sent"
 
 
-def try_comment_on_post(page, comment_text: str, live: bool, claim_fn=None) -> tuple[bool, str]:
-    """Fallback: leaves a polite Stage-1 inquiry comment on a specific FB Group post permalink."""
-    box = page.locator('div[role="main"] div[role="textbox"][contenteditable="true"]').first
-    if box.count() == 0:
-        btn = page.locator('div[role="main"] div[role="button"]:has-text("Comment")').first
-        if btn.count() > 0 and live:
-            btn.click()
-            page.wait_for_timeout(1500)
-        box = page.locator('div[role="main"] div[role="textbox"][contenteditable="true"]').first
-    if box.count() == 0:
-        return False, "no_comment_box"
-
-    if not live:
-        return True, "dry_run_comment_ready"
-
-    if claim_fn:
-        claim_fn()
-
-    box.click()
-    page.wait_for_timeout(600)
-    human_type(page, comment_text)
-    page.wait_for_timeout(random.randint(450, 800))
-    page.keyboard.press("Enter")
-    page.wait_for_timeout(1500)
-    return True, "comment_sent"
-
-
 def resolve_company_fb_page(page, company_name: str) -> str | None:
     """Searches Facebook Pages on the logged-in browser with strict multi-word freight disambiguation."""
     if is_junk_company_name(company_name):
@@ -562,11 +567,15 @@ def resolve_company_fb_page(page, company_name: str) -> str | None:
     queries.append(clean_name)
 
     for search_q in queries:
-        qs = str(httpx.QueryParams({"q": search_q}))
-        search_url = f"https://www.facebook.com/search/pages/?{qs}"
-        page.goto(search_url, wait_until="domcontentloaded", timeout=45000)
-        page.wait_for_timeout(3200)
-        dismiss_modals(page)
+        # L2: type the query into Facebook's visible search box (falls back to search URL only if UI fails).
+        human_search_facebook(page, search_q, surface="pages")
+        try:
+            page.wait_for_timeout(1200)
+            human_dwell(page, 1.5, 3.2)
+            human_scroll(page, steps=1, allow_scrollback=False)
+            dismiss_modals(page)
+        except Exception:
+            pass
 
         best_url = page.evaluate("""(targetName) => {
       const stop = new Set(['inc', 'ltd', 'co.', 'corp', 'corporation', 'philippines', 'services', 'logistics', 'cargo', 'freight', 'forwarding', 'international', 'the', 'and']);
@@ -652,6 +661,15 @@ def run_chatter(cdp_url: str, api_base: str, max_dms: int, live: bool, jitter: b
         | set(state.get("skipped_no_message_ids") or [])
         | set(state.get("skipped_unreachable_ids") or [])
     )
+    reach_map = state.get("fb_reachability") or {}
+
+    def _reach_state(f: dict[str, Any]) -> bool | None:
+        key = (f.get("website_url") or "").strip().lower().split("?")[0].rstrip("/")
+        info = reach_map.get(key)
+        if not info:
+            return None
+        return bool(info.get("reachable"))
+
     eligible = []
     for f in all_fwds:
         if f["id"] in contacted_ids or f.get("last_contacted_at"):
@@ -666,14 +684,19 @@ def run_chatter(cdp_url: str, api_base: str, max_dms: int, live: bool, jitter: b
         is_fb = "facebook.com" in wurl
         is_blank_local = (not wurl) and len((f.get("company_name") or "").strip()) >= 4
         if is_fb or is_blank_local:
+            # Known no-button Pages do not get DM target slots (WA/Viber contacts stay in WA queue).
+            if _reach_state(f) is False:
+                continue
             eligible.append(f)
 
-    def _air_priority(f: dict[str, Any]) -> tuple[int, int]:
+    def _air_priority(f: dict[str, Any]) -> tuple[int, int, int]:
         modes = (f.get("service_modes") or "").lower()
         blob = f"{f.get('company_name', '')} {f.get('notes', '')}".lower()
         has_air = ("air" in modes) or ("airfreight" in blob) or ("air freight" in blob) or ("air cargo" in blob)
         has_fb_id = bool(f.get("fb_page_id") or ("profile.php?id=" in (f.get("website_url") or "").lower()))
-        return (0 if has_air else 1, 0 if has_fb_id else 1)
+        reach = _reach_state(f)
+        reach_rank = 0 if reach is True else (2 if reach is False else 1)
+        return (reach_rank, 0 if has_air else 1, 0 if has_fb_id else 1)
 
     eligible.sort(key=_air_priority)
     # Ask Qwen 3.8 Flash AI Lead Judge to prioritize the strongest PH forwarders first (only when >= 2 candidates)
@@ -706,8 +729,19 @@ def run_chatter(cdp_url: str, api_base: str, max_dms: int, live: bool, jitter: b
 
     sent_count = 0
     checkpoint_hit = False
+    stealth_triggered = False
     findings: list[str] = []
     errors: list[str] = []
+    pacer = HumanSessionPacer(max_actions=12, session_min_s=240.0, session_max_s=540.0, log_fn=log_live)
+    rate_card_stats: dict[str, int] = {
+        "rate_card_candidates": 0,
+        "photos_opened": 0,
+        "rate_cards_downloaded": 0,
+        "rate_cards_ocr_ok": 0,
+        "rates_parsed": 0,
+        "skipped": 0,
+    }
+    rate_card_budget = fb_media.new_scan_budget()
 
     with sync_playwright() as p:
         browser = p.chromium.connect_over_cdp(cdp_url, timeout=30000)
@@ -726,6 +760,12 @@ def run_chatter(cdp_url: str, api_base: str, max_dms: int, live: bool, jitter: b
             if live and (sent_today + sent_count) >= daily_cap:
                 log_live(f"Reached daily FB DM cap ({daily_cap}) for today. Stopping cleanly.")
                 break
+            if not pacer.can_act():
+                log_live(
+                    f"  [PACING] Action/session budget reached ({pacer.actions} actions, {pacer.elapsed_s():.0f}s) — stopping cleanly."
+                )
+                break
+            pacer.note_action()
 
             fid = fwd["id"]
             cname = fwd["company_name"]
@@ -778,6 +818,13 @@ def run_chatter(cdp_url: str, api_base: str, max_dms: int, live: bool, jitter: b
                 if is_group_root:
                     log_live(f"  Searching Facebook Pages for '{cname}'...")
                     resolved = resolve_company_fb_page(page, cname)
+                    guard_reason = fb_stealth_guard.guard_page(
+                        page, api_base=api_base, job="fb_auto_chatter", log_fn=log_live
+                    )
+                    if guard_reason:
+                        stealth_triggered = True
+                        checkpoint_hit = True
+                        break
                     if resolved:
                         log_live(f"  Resolved FB Page: {resolved}")
                         url = resolved
@@ -796,10 +843,19 @@ def run_chatter(cdp_url: str, api_base: str, max_dms: int, live: bool, jitter: b
                                 save_state(state)
                         continue
 
-                page.goto(url, wait_until="domcontentloaded", timeout=45000)
-                page.wait_for_timeout(3000)
+                if not human_goto(page, url, reason="fb_auto_chatter_target"):
+                    log_live(f"  [NAV_FAILED] {cname}: could not open {url} — skipping.")
+                    errors.append(f"nav failed for {cname}: {url}")
+                    continue
                 dismiss_modals(page)
 
+                guard_reason = fb_stealth_guard.guard_page(
+                    page, api_base=api_base, job="fb_auto_chatter", log_fn=log_live
+                )
+                if guard_reason:
+                    stealth_triggered = True
+                    checkpoint_hit = True
+                    break
                 if detect_checkpoint(page):
                     checkpoint_hit = True
                     break
@@ -884,6 +940,47 @@ def run_chatter(cdp_url: str, api_base: str, max_dms: int, live: bool, jitter: b
                     except Exception:
                         pass
 
+                # Public Page/group/post rate-card photos (quote-only scan; never blocks DM send on failure).
+                if fb_media.rate_card_scan_enabled():
+                    try:
+                        low_u = url.lower()
+                        if "/groups/" in low_u:
+                            rc_scope, rc_kind = "group", "fb_group_photo"
+                        elif "/posts/" in low_u or "/permalink/" in low_u or "/photo" in low_u:
+                            rc_scope, rc_kind = "post", "fb_post_photo"
+                        else:
+                            rc_scope, rc_kind = "page", "fb_page_photo"
+                        rc_res = fb_media.scan_rate_cards_on_page(
+                            page,
+                            client,
+                            fid,
+                            cname,
+                            scope=rc_scope,
+                            max_photos=4,
+                            stats=rate_card_stats,
+                            run_budget=rate_card_budget,
+                            log_fn=log_live,
+                            source_kind=rc_kind,
+                            source_url=url,
+                            time_budget_s=22.0,
+                            page_health=lambda p: fb_stealth_guard.check_page_health(p),
+                        )
+                        if rc_res.get("reason") == "scan_disabled":
+                            log_live(f"  [RATE CARD] {cname} scan skipped: endpoint flag off.")
+                        if str(rc_res.get("reason") or "").startswith("stealth_guard:"):
+                            guard_reason = fb_stealth_guard.guard_page(
+                                page, api_base=api_base, job="fb_auto_chatter", log_fn=log_live
+                            )
+                            if guard_reason:
+                                stealth_triggered = True
+                                checkpoint_hit = True
+                                break
+                    except Exception as exc:
+                        log_live(f"  [RATE CARD] {cname} scan error (continuing DM flow): {exc}")
+
+                # Natural micro-break chance / breather every few pageviews (bounded; pacer caps actions).
+                pacer.after_page(page)
+
                 # Dead Page / Stale Activity Vetting (>90 days without a post -> skip wasting DM slot)
                 if "/groups/" not in url.lower():
                     is_active, act_reason = check_fb_page_activity(page, max_age_days=90)
@@ -950,6 +1047,13 @@ def run_chatter(cdp_url: str, api_base: str, max_dms: int, live: bool, jitter: b
                             page, resolved_page_id, dm_text, live=live, claim_fn=_claim_now, expected_company=cname
                         )
                         used_text = dm_text
+                        guard_reason = fb_stealth_guard.guard_page(
+                            page, api_base=api_base, job="fb_auto_chatter", log_fn=log_live
+                        )
+                        if guard_reason:
+                            stealth_triggered = True
+                            checkpoint_hit = True
+                            break
                         if detect_checkpoint(page):
                             checkpoint_hit = True
                             break
@@ -1043,18 +1147,19 @@ def run_chatter(cdp_url: str, api_base: str, max_dms: int, live: bool, jitter: b
             channel="facebook",
             job="fb_auto_chatter",
             event="checkpoint",
-            detail="Facebook checkpoint/login wall detected — 24h pause engaged",
+            detail="Facebook checkpoint/login wall detected — pause engaged",
             api_base=api_base,
         )
         pause_dt = (datetime.now(timezone.utc) + timedelta(hours=24)).isoformat()
         state["account_pause_until"] = pause_dt
         save_state(state)
-        log_live(f"CHECKPOINT DETECTED — paused account for 24h until {pause_dt}")
-        send_telegram_alert(
-            api_base,
-            "FACEBOOK CHECKPOINT DETECTED — 24h PAUSE",
-            f"Auto-Chatter hit a Facebook checkpoint/login wall. Paused until {pause_dt}. Please verify Chrome manually.",
-        )
+        log_live(f"CHECKPOINT DETECTED — paused account until {pause_dt}")
+        if not stealth_triggered:
+            send_telegram_alert(
+                api_base,
+                "FACEBOOK CHECKPOINT DETECTED — 24h PAUSE",
+                f"Auto-Chatter hit a Facebook checkpoint/login wall. Paused until {pause_dt}. Please verify Chrome manually.",
+            )
 
     report = {
         "run_id": run_id,
@@ -1063,6 +1168,7 @@ def run_chatter(cdp_url: str, api_base: str, max_dms: int, live: bool, jitter: b
         "forwarders_saved": 0,
         "messages_drafted_or_sent": sent_count,
         "checkpoint_hit": checkpoint_hit,
+        "rate_card_stats": rate_card_stats,
         "findings": findings or [f"{'Sent' if live else 'Dry-run verified'} {sent_count} Facebook inquiries."],
         "errors": errors,
         "status": "checkpoint_paused" if checkpoint_hit else "completed",

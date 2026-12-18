@@ -222,14 +222,16 @@ def test_alibaba_warmup_followup_enrich_and_ack_guard():
     assert is_ack_or_checking_only("Our LCL rate is USD 190/CBM") is False
     assert is_ack_or_checking_only("What product is it?") is False
 
-    # Rotating PH-only FB queries (Air + LCL, no FCL)
+    # Balanced rotating PH-only FB query bank: Air + LCL + FCL, no stale pairs.
     from fb_group_harvester import ROTATING_PH_QUERY_PAIRS, pick_rotating_fb_queries
     st_rot: dict = {}
     seen_pairs = [tuple(pick_rotating_fb_queries(st_rot)) for _ in range(len(ROTATING_PH_QUERY_PAIRS))]
     assert len(set(seen_pairs)) == len(ROTATING_PH_QUERY_PAIRS)
+    joined_all = " ".join(a + " " + b for a, b in seen_pairs).lower()
+    assert "fcl" in joined_all and "lcl" in joined_all and "air" in joined_all
+    assert "整柜" in joined_all and "拼箱" in joined_all
     for air_q, sea_q in seen_pairs:
-        assert "fcl" not in (air_q + sea_q).lower()
-        assert any(k in (air_q + sea_q).lower() for k in ("manila", "philippines"))
+        assert any(k in (air_q + sea_q).lower() for k in ("manila", "philippines", "菲律宾", "马尼拉"))
 
 
 def test_lcl_7k_target_flag_and_required_inspection_stage1():

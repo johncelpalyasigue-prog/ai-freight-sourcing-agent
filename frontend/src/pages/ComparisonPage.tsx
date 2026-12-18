@@ -13,6 +13,7 @@ export const ComparisonPage: React.FC<ComparisonPageProps> = ({ onSelectForwarde
   const qc = useQueryClient();
   const [search, setSearch] = useState("");
   const [stateFilter, setStateFilter] = useState("ALL");
+  const [modeFilter, setModeFilter] = useState("all");
   const [contactFilter, setContactFilter] = useState<"all" | "wa_viber" | "sent_1shot">("all");
   const [sortBy, setSortBy] = useState("recent");
   const [liveRefresh, setLiveRefresh] = useState(true);
@@ -41,6 +42,19 @@ export const ComparisonPage: React.FC<ComparisonPageProps> = ({ onSelectForwarde
   });
 
   const filteredForwarders = forwarders.filter((f) => {
+    const modeTokens = (f.service_modes || "")
+      .toLowerCase()
+      .split(",")
+      .map((m) => m.trim())
+      .filter(Boolean);
+    if (modeFilter === "air" && !modeTokens.includes("air")) return false;
+    if (modeFilter === "lcl" && !modeTokens.includes("lcl")) return false;
+    if (modeFilter === "fcl" && !modeTokens.includes("fcl")) return false;
+    if (modeFilter === "air_lcl" && !(modeTokens.includes("air") && modeTokens.includes("lcl"))) return false;
+    if (modeFilter === "air_lcl_fcl") {
+      if (!(modeTokens.includes("air") && modeTokens.includes("lcl") && modeTokens.includes("fcl"))) return false;
+    }
+    if (modeFilter === "unknown" && modeTokens.length > 0) return false;
     if (contactFilter === "wa_viber") {
       return Boolean(f.whatsapp_number || f.viber_number || (f.phone_numbers && f.phone_numbers.length > 0));
     }
@@ -211,6 +225,25 @@ export const ComparisonPage: React.FC<ComparisonPageProps> = ({ onSelectForwarde
               <option value="name">Company A–Z</option>
             </select>
           </div>
+          <div className="w-full sm:w-44">
+            <label htmlFor="matrix-mode" className="manifest-label">
+              Service Mode
+            </label>
+            <select
+              id="matrix-mode"
+              value={modeFilter}
+              onChange={(e) => setModeFilter(e.target.value)}
+              className="manifest-input font-medium"
+            >
+              <option value="all">All Modes</option>
+              <option value="air">Air</option>
+              <option value="lcl">LCL</option>
+              <option value="fcl">FCL</option>
+              <option value="air_lcl">Air + LCL</option>
+              <option value="air_lcl_fcl">Air + LCL + FCL</option>
+              <option value="unknown">Unknown</option>
+            </select>
+          </div>
           <div className="flex items-center gap-1.5 pb-0.5">
             {(
               [
@@ -287,12 +320,13 @@ export const ComparisonPage: React.FC<ComparisonPageProps> = ({ onSelectForwarde
                     <p className="mt-1 text-xs text-ink-muted">
                       Clear your search query or switch stage filter back to All Stages.
                     </p>
-                    {(search || stateFilter !== "ALL" || contactFilter !== "all") && (
+                    {(search || stateFilter !== "ALL" || contactFilter !== "all" || modeFilter !== "all") && (
                       <button
                         onClick={() => {
                           setSearch("");
                           setStateFilter("ALL");
                           setContactFilter("all");
+                          setModeFilter("all");
                         }}
                         className="manifest-btn-secondary mt-3"
                       >
@@ -358,6 +392,25 @@ export const ComparisonPage: React.FC<ComparisonPageProps> = ({ onSelectForwarde
                         <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
                           <StateBadge state={f.state} />
                           {renderOutreachBadge(f.outreach_badge)}
+                          {(f.service_modes || "")
+                            .toLowerCase()
+                            .split(",")
+                            .map((m) => m.trim())
+                            .filter(Boolean)
+                            .map((mode) => (
+                              <span
+                                key={mode}
+                                className={`inline-flex items-center rounded-sm border px-1.5 py-0.5 font-mono text-[10px] font-semibold uppercase ${
+                                  mode === "fcl"
+                                    ? "border-[#D4C4F4] bg-[#F5F0FF] text-[#5B21B6]"
+                                    : mode === "lcl"
+                                      ? "border-[#B7DFC9] bg-[#ECF7F1] text-[#157347]"
+                                      : "border-[#BFD7F5] bg-[#EFF6FF] text-[#1D4ED8]"
+                                }`}
+                              >
+                                {mode}
+                              </span>
+                            ))}
                           {f.wa_status === "sent" && (
                             <span className="inline-flex items-center rounded-sm border border-[#B7DFC9] bg-[#ECF7F1] px-1.5 py-0.5 font-mono text-[10px] font-semibold text-[#157347]">
                               WA SENT

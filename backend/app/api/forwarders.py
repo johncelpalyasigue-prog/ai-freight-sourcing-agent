@@ -19,6 +19,7 @@ from app.schemas import (
     MessageOut,
     QuoteOut,
     QuoteUpdate,
+    RateCardScanResponse,
 )
 from app.services.attachments import save_attachment_bytes
 from app.services.bootstrap import get_or_create_active_campaign, get_or_create_settings
@@ -502,3 +503,74 @@ async def paste_forwarder_reply(
         auto_respond=(auto_respond and channel == "email" and not settings.one_shot_outreach_only),
     )
     return outcome
+
+
+@router.post("/{forwarder_id}/rate-card-scan", response_model=RateCardScanResponse)
+async def scan_forwarder_rate_card(
+    forwarder_id: int,
+    source_url: str | None = Form(None),
+    source_kind: str = Form("fb_page_photo"),
+    attachment: UploadFile | None = File(None),
+    db: AsyncSession = Depends(get_db),
+):
+    """Quote-only scan of a public FB rate-card image. No Message, state, or outreach side effects."""
+    from pathlib import Path
+
+    from app.services import rate_cards, vision_ocr
+
+    res = await db.execute(select(Forwarder).where(Forwarder.id == forwarder_id))
+    fwd = res.scalar_one_or_none()
+    if fwd is None:
+        raise HTTPException(status_code=404, detail="Forwarder not found")
+
+    if not rate_cards.rate_card_scan_enabled():
+        return {
+            "ok": True,
+            "ocr_ok": False,
+            "reason": "scan_disabled",
+            "extracted_text": "",
+            "parsed_fields": {},
+            "service_modes": fwd.service_modes,
+            "conflicts": [],
+            "ocr_model": None,
+        }
+
+    if source_kind not in ("fb_page_photo", "fb_post_photo", "fb_group_photo"):
+        raise HTTPException(
+            status_code=400,
+            detail="source_kind must be fb_page_photo, fb_post_photo, or fb_group_photo.",
+        )
+    if attachment is None or not attachment.filename:
+        raise HTTPException(status_code=400, detail="Provide a rate-card image attachment.")
+
+    raw = await attachment.read()
+    if not raw:
+        raise HTTPException(status_code=400, detail="Rate-card image is empty.")
+    if Path(attachment.filename).suffix.lower() not in vision_ocr.IMAGE_EXTENSIONS:
+        raise HTTPException(
+            status_code=400,
+            detail="Attachment must be a .png, .jpg, .jpeg, or .webp image.",
+        )
+    if vision_ocr.detect_image_mime(raw) is None:
+        raise HTTPException(
+            status_code=400,
+            detail="Attachment is not a valid JPEG, PNG, or WEBP image.",
+        )
+
+    saved = save_attachment_bytes(fwd.id, attachment.filename, raw)
+    if saved is None:
+        raise HTTPException(
+            status_code=400,
+            detail="Attachment rejected (image up to 15 MB allowed).",
+        )
+
+    settings = await get_or_create_settings(db)
+    return await rate_cards.scan_rate_card(
+        db,
+        settings,
+        fwd,
+        Path(saved["path"]),
+        saved,
+        source_url=(source_url or "").strip() or None,
+        source_kind=source_kind,
+    )

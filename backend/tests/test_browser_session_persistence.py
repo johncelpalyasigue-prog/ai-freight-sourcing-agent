@@ -26,6 +26,10 @@ def test_fb_and_alibaba_launchers_restore_session_without_duplicate_tabs():
         assert "%START_URL%" in src
     assert "--remote-debugging-port=9223" in ali
     assert "--remote-debugging-port=9222" in fb
+    # Real Chrome with CDP already reports navigator.webdriver=false without --enable-automation;
+    # --disable-blink-features=AutomationControlled triggers Chrome's unsupported-flag infobar.
+    assert "--disable-blink-features" not in fb
+    assert "--enable-automation" not in fb
     # Scraper :9224 is guest-only, so it should not restore prior gate pages/tabs.
     assert "--restore-last-session" not in scraper
     assert "--remote-debugging-port=9224" in scraper

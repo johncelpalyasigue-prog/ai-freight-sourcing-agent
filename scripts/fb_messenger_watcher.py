@@ -20,11 +20,14 @@ from fb_lock import current_lock_owner, fb_browser_lock
 from fb_human import (
     detect_automated_bot_reply,
     human_click_locator,
+    human_escape,
+    human_goto,
     human_open_messenger_inbox,
     human_open_thread,
     human_return_home,
     human_type,
 )
+import fb_stealth_guard
 from fb_nudge import run_48h_nudges
 from fb_safety import (
     close_floating_chat_popups,
@@ -82,15 +85,33 @@ def save_state(state: dict[str, Any]) -> None:
 
 
 def dismiss_modals(page) -> None:
+    """Trusted-CDP dismiss of login/notification modals; falls back to Escape, never JS .click()."""
+    clicked = False
     try:
-        page.evaluate("""() => {
-          for (const btn of document.querySelectorAll('div[role="button"], button')) {
-            const t = (btn.innerText || '').trim().toLowerCase();
-            if (t === 'dismiss' || t === 'not now') btn.click();
-          }
-        }""")
+        selectors = (
+            'div[role="dialog"] div[role="button"]:has-text("Dismiss")',
+            'div[role="dialog"] div[role="button"]:has-text("Not Now")',
+            'div[role="dialog"] div[role="button"]:has-text("Not now")',
+            'div[role="dialog"] button:has-text("Dismiss")',
+            'div[role="dialog"] div[role="button"][aria-label*="Dismiss" i]',
+            'div[role="dialog"] div[role="button"][aria-label*="Not now" i]',
+        )
+        for sel in selectors:
+            loc = page.locator(sel).first
+            if loc.count() > 0 and loc.is_visible():
+                if human_click_locator(page, loc, timeout_ms=1500):
+                    clicked = True
+                    page.wait_for_timeout(random.randint(300, 700))
+                    break
     except Exception:
-        pass
+        clicked = False
+    if not clicked:
+        try:
+            if page.locator('div[role="dialog"]').count() > 0:
+                human_escape(page)
+                page.wait_for_timeout(random.randint(250, 600))
+        except Exception:
+            pass
 
 
 OUR_OUTBOUND_MARKERS = (
@@ -389,7 +410,10 @@ def send_messenger_reply(page, text: str, expected_company: str = "", expected_t
     except Exception:
         return False
     if not human_click_locator(page, box, timeout_ms=4000):
-        box.click()
+        page.wait_for_timeout(random.randint(250, 550))
+        if not human_click_locator(page, box, timeout_ms=3000):
+            log_live("[click_failed] Messenger composer click missed — skipping send.")
+            return False
     page.keyboard.press("Control+A")
     page.keyboard.press("Backspace")
     page.wait_for_timeout(350)
@@ -448,6 +472,7 @@ def run_watcher(cdp_url: str, api_base: str, max_replies: int, live: bool) -> di
     replies_processed = 0
     messages_sent = 0
     checkpoint_hit = False
+    stealth_triggered = False
     findings: list[str] = []
     scan_stats = {
         "total_threads": 0,
@@ -465,21 +490,37 @@ def run_watcher(cdp_url: str, api_base: str, max_replies: int, live: bool) -> di
 
         via_mouse = human_open_messenger_inbox(page)
         if "/messages/" not in (page.url or "").lower():
-            page.goto("https://www.facebook.com/messages/t/", wait_until="domcontentloaded", timeout=45000)
-            via_mouse = False
-        closed_popups = close_floating_chat_popups(page)
-        log_live(f"Opened Messenger inbox (via_mouse_click={via_mouse}, closed_popups={closed_popups}, url={(page.url or '')[:55]}) ...")
-        dismiss_modals(page)
-        # Wait up to 18s for Messenger's React sidebar to hydrate (prevents 'Found 0 recent Messenger threads')
-        try:
-            page.locator('a[href*="/messages/t/"]').first.wait_for(state="visible", timeout=18000)
-            page.wait_for_timeout(1200)
-        except Exception:
-            page.wait_for_timeout(3000)
-        dismiss_modals(page)
+            if not human_goto(page, "https://www.facebook.com/messages/t/", reason="watcher_inbox_fallback"):
+                log_live("[ABORT_SAFETY] Could not open Messenger inbox via UI or fallback — exiting cleanly.")
+                checkpoint_hit = True
+                via_mouse = False
+            else:
+                via_mouse = False
+        if checkpoint_hit:
+            log_live("  [WATCHER] Navigation failed — skipping inbox scan.")
+        else:
+            closed_popups = close_floating_chat_popups(page)
+            log_live(f"Opened Messenger inbox (via_mouse_click={via_mouse}, closed_popups={closed_popups}, url={(page.url or '')[:55]}) ...")
+            dismiss_modals(page)
+            # Wait up to 18s for Messenger's React sidebar to hydrate (prevents 'Found 0 recent Messenger threads')
+            try:
+                page.locator('a[href*="/messages/t/"]').first.wait_for(state="visible", timeout=18000)
+                page.wait_for_timeout(1200)
+            except Exception:
+                page.wait_for_timeout(3000)
+            dismiss_modals(page)
+            guard_reason = fb_stealth_guard.guard_page(
+                page, api_base=api_base, job="fb_messenger_watcher", log_fn=log_live
+            )
+            if guard_reason:
+                stealth_triggered = True
+                checkpoint_hit = True
 
-        body_low = (page.inner_text("body") or "")[:1500].lower()
-        if any(sig in body_low for sig in CHECKPOINT_SIGNALS):
+        if not checkpoint_hit:
+            body_low = (page.inner_text("body") or "")[:1500].lower()
+        else:
+            body_low = ""
+        if checkpoint_hit or any(sig in body_low for sig in CHECKPOINT_SIGNALS):
             checkpoint_hit = True
         else:
             def _scrape_sidebar_threads() -> list[dict[str, str]]:
@@ -567,6 +608,8 @@ def run_watcher(cdp_url: str, api_base: str, max_replies: int, live: bool) -> di
             log_live(f"Found {len(threads)} Messenger threads to inspect (unread={len(unread_threads)} + inbox + direct IDs, retired_dead={len(retired_tids)}).")
             inspected_fwd_ids: set[int] = set()
             for th in threads or []:
+                if checkpoint_hit:
+                    break
                 if live and (sent_today + messages_sent) >= max_replies:
                     break
                 tid = str(th["thread_id"]).strip()
@@ -622,6 +665,13 @@ def run_watcher(cdp_url: str, api_base: str, max_replies: int, live: bool) -> di
                     page.wait_for_timeout(3500)
                 dismiss_modals(page)
                 close_floating_chat_popups(page)
+                guard_reason = fb_stealth_guard.guard_page(
+                    page, api_base=api_base, job="fb_messenger_watcher", log_fn=log_live
+                )
+                if guard_reason:
+                    stealth_triggered = True
+                    checkpoint_hit = True
+                    break
 
                 ok_rec, rec_reason = verify_messenger_recipient(page, matched["company_name"], tid)
                 if not ok_rec:
@@ -1045,12 +1095,13 @@ def run_watcher(cdp_url: str, api_base: str, max_replies: int, live: bool) -> di
         pause_dt = (datetime.now(timezone.utc) + timedelta(hours=24)).isoformat()
         state["account_pause_until"] = pause_dt
         save_state(state)
-        log_live(f"CHECKPOINT HIT — paused 24h until {pause_dt}")
-        send_telegram_alert(
-            api_base,
-            "Facebook — Kailangan ng Manual Check (Naka-Pause 24h)",
-            "May lumabas na verification/login screen sa Facebook Chrome kaya nag-pause muna ang bot para safe ang account mo. Pakisilip ang Facebook Chrome window.",
-        )
+        log_live(f"CHECKPOINT HIT — paused until {pause_dt}")
+        if not stealth_triggered:
+            send_telegram_alert(
+                api_base,
+                "Facebook — Kailangan ng Manual Check (Naka-Pause 24h)",
+                "May lumabas na verification/login screen sa Facebook Chrome kaya nag-pause muna ang bot para safe ang account mo. Pakisilip ang Facebook Chrome window.",
+            )
 
     report = {
         "run_id": run_id,

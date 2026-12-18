@@ -13,7 +13,7 @@ from app.services.sourcing_strategist import (
 
 
 def test_validate_ai_search_query_guardrails():
-    # Valid China -> PH Air/LCL queries (including Chinese direct-line Facebook patterns!)
+    # Valid China -> PH queries (including Chinese direct-line Facebook patterns!)
     assert validate_ai_search_query("Guangzhou to Manila air cargo door to door", "facebook") is True
     assert validate_ai_search_query("Shenzhen to Philippines LCL DDP sea freight", "alibaba") is True
     assert validate_ai_search_query("Yiwu to Binondo cargo forwarder DDP", "facebook") is True
@@ -21,9 +21,15 @@ def test_validate_ai_search_query_guardrails():
     assert validate_ai_search_query("中国到菲律宾 双清 专线", "facebook") is True
     assert validate_ai_search_query("Guangzhou Supply Chain Philippines DDP", "facebook") is True
     assert validate_ai_search_query("PHP/CBM China Philippines door to door", "facebook") is True
+    # Facebook allows FCL query intents; Alibaba still bans FCL (channel-conditional).
+    assert validate_ai_search_query("China to Philippines 40ft FCL container freight", "facebook") is True
+    assert validate_ai_search_query("China to Manila FCL 20ft 40HQ forwarder", "facebook") is True
+    assert validate_ai_search_query("中国到菲律宾 整柜 海运 双清", "facebook") is True
+    assert validate_ai_search_query("China to Philippines 40ft FCL container freight", "alibaba") is False
+    assert validate_ai_search_query("China to Manila FCL 20ft 40HQ forwarder", "alibaba") is False
+    assert validate_ai_search_query("China to Philippines 40HQ container DDP rates", "facebook", ) is True
 
-    # Must reject FCL, LED/lighting, HC, inspection, off-country, non-PH
-    assert validate_ai_search_query("China to Philippines 40ft FCL container freight", "facebook") is False
+    # Must reject LED/lighting, HC, inspection, off-country, non-PH on both channels
     assert validate_ai_search_query("China to Manila LCL DDP lighting fixtures", "facebook") is False
     assert validate_ai_search_query("China to Philippines LED air cargo", "alibaba") is False
     assert validate_ai_search_query("China to HC warehouse Manila DDP", "facebook") is False
@@ -46,3 +52,7 @@ def test_fallback_queries_avoid_recent():
     picked = _pick_fallback_queries("facebook", recent, count=2)
     assert len(picked) == 2
     assert all(q not in recent for q in picked)
+    fb_pool = _pick_fallback_queries("facebook", [], count=12)
+    assert any("fcl" in q.lower() for q in fb_pool)
+    ali_pool = _pick_fallback_queries("alibaba", [], count=8)
+    assert all("fcl" not in q.lower() for q in ali_pool)

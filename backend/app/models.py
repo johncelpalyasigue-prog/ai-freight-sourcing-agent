@@ -110,6 +110,7 @@ class Forwarder(Base):
     service_modes: Mapped[str | None] = mapped_column(String(64), nullable=True)
     fb_verified_freight: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
     nudge_count: Mapped[int] = mapped_column(Integer, default=0)
+    attachments_json: Mapped[str] = mapped_column(Text, default="[]")
     notes: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
@@ -235,6 +236,9 @@ class AppSettings(Base):
 
     search_provider: Mapped[str] = mapped_column(String(50), default="duckduckgo")
     search_api_key: Mapped[str] = mapped_column(String(300), default="")
+
+    twocaptcha_api_key: Mapped[str] = mapped_column(String(200), default="")
+    twocaptcha_enabled: Mapped[bool] = mapped_column(Boolean, default=True)
 
     automation_paused: Mapped[bool] = mapped_column(Boolean, default=False)
     fb_enabled: Mapped[bool] = mapped_column(Boolean, default=True)

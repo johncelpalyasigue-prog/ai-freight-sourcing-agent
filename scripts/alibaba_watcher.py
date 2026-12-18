@@ -42,6 +42,7 @@ from alibaba_human import (
 from alibaba_lock import alibaba_browser_lock, current_alibaba_lock_owner
 from fb_contacts import parse_contacts_from_text_and_links
 from fb_human import human_idle, human_type
+from twocaptcha_solver import try_gate_autosolve
 from fb_safety import (
     detect_needs_human_escalation,
     get_automation_policy,
@@ -440,7 +441,9 @@ def run_watcher(cdp_url: str, api_base: str, max_replies: int, live: bool) -> di
             )
             page.goto("https://message.alibaba.com/", wait_until="domcontentloaded", timeout=45000)
             human_idle(page, 3.0, 5.0)
-        if detect_alibaba_gate(page):
+        if detect_alibaba_gate(page) and not try_gate_autosolve(
+            page, api_base, "alibaba_watcher", detect_alibaba_gate_kind, log_live
+        ):
             gate_hit = True
             gate_kind = detect_alibaba_gate_kind(page) or "slider"
         else:

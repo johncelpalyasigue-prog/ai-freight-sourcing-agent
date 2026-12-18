@@ -5,6 +5,7 @@ Home Feed scraping, junk lead outreach, and handles human escalation ('needs_hum
 """
 from __future__ import annotations
 
+import random
 import re
 from pathlib import Path
 from typing import Any
@@ -103,20 +104,36 @@ def is_junk_company_name(name: str) -> bool:
 
 
 def close_floating_chat_popups(page) -> int:
-    """Closes any lower-right floating Facebook mini-chat popups so keystrokes NEVER hit a friend's chat."""
+    """Closes lower-right floating Facebook mini-chat popups with trusted CDP clicks (never JS .click())."""
+    closed = 0
     try:
-        return int(page.evaluate("""() => {
-          let closed = 0;
-          const main = document.querySelector('div[role="main"]');
-          const btns = document.querySelectorAll('div[role="button"][aria-label*="Close chat" i], button[aria-label*="Close chat" i]');
-          for (const b of btns) {
-            if (main && main.contains(b)) continue;
-            try { b.click(); closed++; } catch (_) {}
-          }
-          return closed;
-        }""") or 0)
+        from fb_human import human_click_locator
     except Exception:
         return 0
+    try:
+        sel = 'div[role="button"][aria-label*="Close chat" i], button[aria-label*="Close chat" i]'
+        total = min(page.locator(sel).count(), 3)
+        for i in range(total):
+            btn = page.locator(sel).nth(i)
+            try:
+                inside_main = bool(
+                    btn.evaluate(
+                        "el => { const m = document.querySelector('div[role=\"main\"]'); return !!(m && m.contains(el)); }"
+                    )
+                )
+            except Exception:
+                inside_main = True
+            if inside_main:
+                continue
+            try:
+                if btn.count() > 0 and btn.is_visible() and human_click_locator(page, btn, timeout_ms=1500):
+                    closed += 1
+                    page.wait_for_timeout(random.randint(250, 500))
+            except Exception:
+                continue
+    except Exception:
+        pass
+    return closed
 
 
 def _distinctive_tokens(name: str) -> list[str]:

@@ -319,7 +319,7 @@ def make_jobs(scheduler: BackgroundScheduler) -> None:
     # Immediate startup + clean minute-based intervals (no warmup delays)
     scheduler.add_job(
         fb_harvest,
-        IntervalTrigger(minutes=20, timezone=TZ),
+        IntervalTrigger(minutes=20, jitter=60, timezone=TZ),
         id="freight-morning-harvest",
         max_instances=1,
         **({"next_run_time": now_tz + timedelta(seconds=3)} if in_active_hours else {}),
@@ -340,7 +340,7 @@ def make_jobs(scheduler: BackgroundScheduler) -> None:
     )
     scheduler.add_job(
         fb_watcher,
-        IntervalTrigger(minutes=3, timezone=TZ),
+        IntervalTrigger(minutes=3, jitter=30, timezone=TZ),
         id="freight-messenger-watcher",
         max_instances=1,
         **({"next_run_time": now_tz + timedelta(seconds=12)} if in_active_hours else {}),
@@ -354,7 +354,7 @@ def make_jobs(scheduler: BackgroundScheduler) -> None:
     )
     scheduler.add_job(
         fb_autochat,
-        IntervalTrigger(minutes=10, timezone=TZ),
+        IntervalTrigger(minutes=10, jitter=45, timezone=TZ),
         id="freight-fb-autochat",
         max_instances=1,
         **({"next_run_time": now_tz + timedelta(seconds=35)} if in_active_hours else {}),

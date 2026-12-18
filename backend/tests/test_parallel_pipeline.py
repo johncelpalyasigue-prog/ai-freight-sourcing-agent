@@ -197,8 +197,13 @@ def test_shared_ip_cooldown_short_circuits_all_workers_without_browser(tmp_path,
     alibaba_ip_safety.record_gate_hit("scraper", 9224, "alibaba_prevetter", "slider", "test", now=now)
 
     import alibaba_chatter
+    import alibaba_harvester
     import alibaba_prevetter
     import alibaba_watcher
+
+    # Keep test runs out of the live production log.
+    for mod in (alibaba_chatter, alibaba_harvester, alibaba_prevetter, alibaba_watcher):
+        monkeypatch.setattr(mod, "LIVE_LOG_FILE", tmp_path / f"{mod.__name__}.log")
 
     monkeypatch.setattr(alibaba_chatter, "is_automation_paused", lambda *a, **k: (False, ""))
     monkeypatch.setattr(alibaba_chatter, "get_automation_policy", lambda *a, **k: {"one_shot_outreach_only": False, "inbox_watcher_enabled": False})

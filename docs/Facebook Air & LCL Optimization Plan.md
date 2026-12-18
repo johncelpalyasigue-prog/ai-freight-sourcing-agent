@@ -15,7 +15,10 @@ status: completed
 
 # Facebook Human-Grade Air & LCL Agent Optimization Plan
 
-Back to [[How It Works]] · Related: [[Discovery & Outreach Workflow]] · [[Alibaba Air & LCL Optimization Plan]] · [[State Machine & Scoring Rules]] · [[Flight Recorder Log]] · [[Learned Playbook]]
+Back to [[How It Works]] · Related: [[Discovery & Outreach Workflow]] · [[Alibaba Air & LCL Optimization Plan]] · [[State Machine & Scoring Rules]] · [[Flight Recorder Log]] · [[Learned Playbook]] · [[Full-Conversation Context Plan - Shared FB & Alibaba Account - 2026-12-18]]
+
+> [!note] Scope update shipped (`2026-12-18`) — Facebook lane widened, Alibaba unchanged
+> The strict Facebook Air + LCL-only stripping recorded here is superseded on the **Facebook lane** by [[Facebook FCL & ACL Leads, Photo Rate-Card & Stealth Plan - 2026-12-18]] — Phases 1–4 code + unit tests shipped (`air`, `lcl`, `fcl` on FB; ACL = Air + LCL; photo rate-card OCR; stealth guard + probe; static click gate). Alibaba lane stays strict Air + LCL (`strip_fcl_modes`; `detect_air_lcl_modes(..., include_fcl=False)`). Live `:9222` verification/rollout remains `FILL: verify live`; full changelog in [[Session Log & Changelog - 2026-12-18]] §13.
 
 > [!info] Live Baseline Audit (`2026-12-17 14:50 PHT`)
 > - **FB Account Health (`:9222`):** `facebook.com/account_status/` = **"Your account looks good!"** (zero restrictions, Messenger composer healthy).

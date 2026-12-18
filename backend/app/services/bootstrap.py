@@ -26,6 +26,8 @@ async def get_or_create_settings(db: AsyncSession) -> AppSettings:
             telegram_enabled=env_settings.telegram_enabled,
             search_provider=env_settings.search_provider,
             search_api_key=env_settings.search_api_key,
+            twocaptcha_api_key=env_settings.twocaptcha_api_key,
+            twocaptcha_enabled=env_settings.twocaptcha_enabled,
             automation_paused=env_settings.automation_paused,
             fb_enabled=env_settings.fb_enabled,
             alibaba_enabled=env_settings.alibaba_enabled,
@@ -50,7 +52,16 @@ async def get_or_create_settings(db: AsyncSession) -> AppSettings:
 
     # Backfill empty DB credentials from .env without overwriting user-configured UI values
     dirty = False
-    for attr in ("llm_api_key", "llm_base_url", "llm_model", "telegram_bot_token", "telegram_chat_id", "email_address", "email_password"):
+    for attr in (
+        "llm_api_key",
+        "llm_base_url",
+        "llm_model",
+        "telegram_bot_token",
+        "telegram_chat_id",
+        "email_address",
+        "email_password",
+        "twocaptcha_api_key",
+    ):
         cur = (getattr(settings, attr, None) or "").strip()
         env_val = (getattr(env_settings, attr, None) or "").strip()
         if not cur and env_val:

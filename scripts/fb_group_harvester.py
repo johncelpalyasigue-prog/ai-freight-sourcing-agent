@@ -6,6 +6,7 @@ http://127.0.0.1:8000/api/forwarders in real time so Comparison Matrix updates i
 import argparse
 import json
 import os
+import random
 import re
 import sys
 import time
@@ -16,15 +17,29 @@ import httpx
 from playwright.sync_api import sync_playwright
 from fb_contacts import parse_contacts_from_text_and_links
 from fb_lock import current_lock_owner, fb_browser_lock
-from fb_human import NON_FREIGHT_RED_FLAGS, detect_air_lcl_modes, human_return_home, human_scroll
+import fb_media
+from fb_human import (
+    NON_FREIGHT_RED_FLAGS,
+    HumanSessionPacer,
+    detect_fb_service_modes,
+    human_click_selector,
+    human_dwell,
+    human_goto,
+    human_return_home,
+    human_scroll,
+    human_search_facebook,
+    probe_fb_reachability,
+)
 from fb_safety import is_automation_paused, is_irrelevant_fb_page, send_telegram_alert
 from flight_recorder import record_flight_event, reset_channel_streak
+import fb_stealth_guard
 
 from runtime_paths import APP_ROOT, DATA_DIR
 
 ROOT = APP_ROOT
 STATE_FILE = DATA_DIR / "fb_freight_state.json"
 LIVE_LOG_FILE = DATA_DIR / "fb_harvester_live.log"
+REACHABILITY_PROBE_CAP = 3
 
 DEFAULT_VERIFIED_GROUPS = [
     ("575245383668298", "Import/Export Freight Forwarder (AIR & SEA) *PHILIPPINES*"),
@@ -33,21 +48,111 @@ DEFAULT_VERIFIED_GROUPS = [
 ]
 
 ROTATING_PH_QUERY_PAIRS: list[tuple[str, str]] = [
-    ("Guangzhou to Manila air cargo door to door", "China to Manila LCL DDP sea freight"),
-    ("PHP/CBM China Philippines door to door", "Guangzhou Supply Chain Philippines DDP"),
-    ("Yiwu to Manila cargo forwarder DDP", "China to Philippines consolidation warehouse LCL"),
-    ("China-Philippines DDP 国际", "中国到菲律宾 双清 专线"),
-    ("Shenzhen to Manila air freight DDP", "Guangzhou to Philippines sea cargo door to door"),
-    ("China to Philippines air cargo per kg", "China to Manila sea freight per CBM"),
+    # Each pair mixes modes (FCL/LCL/Air, EN + 中文) so every source pass touches multiple service types.
+    ("China to Philippines FCL 20ft 40ft container forwarder", "China to Manila LCL consolidation per CBM"),
+    ("China to Manila LCL consolidation per CBM", "40HQ container shipping China to Manila door to door"),
+    ("40HQ container shipping China to Manila door to door", "Guangzhou to Manila air cargo door to door"),
+    ("Guangzhou to Manila air cargo door to door", "China to Philippines FCL DDP forwarder"),
+    ("China to Philippines FCL DDP forwarder", "China to Philippines LCL sea freight door to door"),
+    ("China to Philippines LCL sea freight door to door", "中国到菲律宾 整柜 海运 双清"),
+    ("中国到菲律宾 整柜 海运 双清", "Guangzhou consolidation warehouse Philippines LCL"),
+    ("Guangzhou consolidation warehouse Philippines LCL", "中国到菲律宾 拼箱 海运 散货"),
+    ("菲律宾 20尺 40尺 货柜 海运", "China to Manila air freight per kg DDP"),
+    ("China to Manila FCL 20GP 40HC container rates", "PHP/CBM China Philippines door to door"),
+    ("Yiwu to Manila cargo forwarder DDP", "China to Philippines LCL sea freight per CBM DDP"),
+    ("China-Philippines DDP 国际", "广州到马尼拉 拼箱 散货 双清"),
 ]
 
 
 def pick_rotating_fb_queries(state: dict[str, Any]) -> list[str]:
-    """Rotates through 4 PH-specific Airfreight + LCL DDP query pairs so runs never go stale."""
+    """Rotates through PH-specific Air/LCL/FCL DDP query pairs so runs never go stale."""
     idx = int(state.get("fb_query_rotation_idx") or 0) % len(ROTATING_PH_QUERY_PAIRS)
     pair = list(ROTATING_PH_QUERY_PAIRS[idx])
     state["fb_query_rotation_idx"] = (idx + 1) % len(ROTATING_PH_QUERY_PAIRS)
     return pair
+
+
+def _query_mode_tags(query: str) -> set[str]:
+    return {m for m in detect_fb_service_modes(query).split(",") if m}
+
+
+def build_balanced_query_bank(
+    queries: list[str],
+    rotation_idx: int = 0,
+    min_size: int = 6,
+    max_size: int = 12,
+) -> list[str]:
+    """Ensures every pass has at least one FCL, LCL, and Air query in its rotation bank, pair-aligned."""
+    bank: list[str] = []
+    for q in (queries or []):
+        clean = (q or "").strip()
+        if clean and clean not in bank:
+            bank.append(clean)
+    flat = [q for pair in ROTATING_PH_QUERY_PAIRS for q in pair]
+    offset = (int(rotation_idx) * 2) % len(flat)
+    rotated = flat[offset:] + flat[:offset]
+    for q in rotated:
+        tags = set().union(*(_query_mode_tags(x) for x in bank)) if bank else set()
+        has_cjk = any(re.search(r"[\u4e00-\u9fff]", x) for x in bank)
+        if len(bank) >= min_size and len(bank) % 2 == 0 and {"air", "lcl", "fcl"}.issubset(tags) and has_cjk:
+            break
+        if q not in bank:
+            bank.append(q)
+    bank = bank[:max_size]
+    if len(bank) % 2:
+        bank = bank[:-1]
+    return bank
+
+
+def queries_for_source(
+    bank: list[str],
+    source_index: int,
+    rotation: int = 0,
+    count: int = 2,
+) -> list[str]:
+    """Fair per-source fan-out: each source gets one rotating mixed pair from the balanced bank."""
+    if not bank:
+        return []
+    pair_slots = max(1, len(bank) // 2)
+    start = ((int(rotation) + int(source_index)) % pair_slots) * 2
+    picked = [bank[(start + i) % len(bank)] for i in range(min(count, len(bank)))]
+    return list(dict.fromkeys(picked))
+
+
+def _new_source_metrics() -> dict[str, dict[str, Any]]:
+    return {
+        "page_search": {"queries": [], "leads": 0, "reachable": 0, "no_button": 0,
+                        "mode_mix": {"air": 0, "lcl": 0, "fcl": 0, "mixed": 0, "unknown": 0}},
+        "search_posts": {"queries": [], "leads": 0, "reachable": 0, "no_button": 0,
+                         "mode_mix": {"air": 0, "lcl": 0, "fcl": 0, "mixed": 0, "unknown": 0}},
+        "ad_library": {"queries": [], "leads": 0, "reachable": 0, "no_button": 0,
+                       "mode_mix": {"air": 0, "lcl": 0, "fcl": 0, "mixed": 0, "unknown": 0}},
+        "groups": {"queries": [], "leads": 0, "reachable": 0, "no_button": 0,
+                   "mode_mix": {"air": 0, "lcl": 0, "fcl": 0, "mixed": 0, "unknown": 0}},
+    }
+
+
+def _modes_bucket(modes: str) -> str:
+    parts = [p.strip().lower() for p in (modes or "").split(",") if p.strip()]
+    if not parts:
+        return "unknown"
+    if len(parts) > 1:
+        return "mixed"
+    return parts[0] if parts[0] in ("air", "lcl", "fcl") else "unknown"
+
+
+def _record_lead_metric(metrics: dict[str, dict[str, Any]], source: str, modes: str) -> None:
+    bucket = metrics.setdefault(source, {"queries": [], "leads": 0, "reachable": 0, "no_button": 0,
+                                         "mode_mix": {"air": 0, "lcl": 0, "fcl": 0, "mixed": 0, "unknown": 0}})
+    bucket["leads"] += 1
+    key = _modes_bucket(modes)
+    bucket["mode_mix"][key] = bucket["mode_mix"].get(key, 0) + 1
+
+
+def _record_reachability_metric(metrics: dict[str, dict[str, Any]], source: str, reachable: bool) -> None:
+    bucket = metrics.setdefault(source, {"queries": [], "leads": 0, "reachable": 0, "no_button": 0,
+                                         "mode_mix": {"air": 0, "lcl": 0, "fcl": 0, "mixed": 0, "unknown": 0}})
+    bucket["reachable" if reachable else "no_button"] += 1
 
 EMAIL_RE = re.compile(r"[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}")
 PH_PHONE_RE = re.compile(r"(?:\+?63[\s\-]?9\d{2}[\s\-]?\d{3}[\s\-]?\d{4}|09\d{2}[\s\-]?\d{3}[\s\-]?\d{4})")
@@ -55,17 +160,20 @@ CN_PHONE_RE = re.compile(r"\+?86[\s\-]?1\d{2}[\s\-]?\d{4}[\s\-]?\d{4}")
 WECHAT_RE = re.compile(r"(?:wechat|wx|vx|微信)[:：\s]*([A-Za-z0-9_\-]{4,30})", re.IGNORECASE)
 
 FREIGHT_KEYWORDS = (
-    "cbm", "lcl", "airfreight", "air freight", "air cargo", "air express", "sea cargo", "sea freight",
+    "cbm", "lcl", "fcl", "20ft", "40ft", "40hq", "40hc", "20gp", "40gp", "container",
+    "airfreight", "air freight", "air cargo", "air express", "sea cargo", "sea freight",
     "logistics", "logistical", "supply chain", "consolidator", "consolidation", "php/cbm", "php/kg",
     "ddp", "door to door", "door-to-door", "forwarder", "forwarding", "freight", "guangzhou",
     "yiwu", "shenzhen", "manila", "china to ph", "china to philippines",
     "双清", "海运", "空运", "货代", "菲律宾", "散货", "国际", "供应链", "专线", "门到门", "清关", "披索", "立方",
+    "整柜", "20尺", "40尺", "货柜", "拼箱",
 )
 
 PAGE_NAME_FREIGHT_COMPOUNDS = (
     "cargo", "freight", "logistic", "forward", "shipping", "supply chain", "consolidat",
     "airfreight", "air freight", "air cargo", "air express", "sea freight", "sea cargo",
-    "ddp", "cbm", "lcl", "express", "import", "货代", "物流", "空运", "海运", "专线", "供应链",
+    "ddp", "cbm", "lcl", "fcl", "container", "20ft", "40ft", "40hq", "40hc", "20gp", "40gp",
+    "express", "import", "货代", "物流", "空运", "海运", "专线", "供应链", "整柜", "货柜", "20尺", "40尺",
 )
 
 
@@ -229,20 +337,20 @@ def extract_posts_from_page(page, group_url: str, max_scrolls: int = 4) -> list[
     """Extracts visible post blocks AND forwarder comments with direct author Page/Profile URLs."""
     human_scroll(page, steps=max_scrolls)
 
-    # Expand up to 2 "View more comments" links so active airfreight commenters surface
+    # Expand up to 2 "View more comments" links via trusted human clicks (never JS btn.click())
     try:
-        page.evaluate("""() => {
-          let clicked = 0;
-          for (const btn of document.querySelectorAll('div[role="button"], span')) {
-            const t = (btn.innerText || '').trim().toLowerCase();
-            if (t.indexOf('view more comments') !== -1 || t.indexOf('view all') !== -1) {
-              btn.click();
-              clicked++;
-              if (clicked >= 2) break;
-            }
-          }
-        }""")
-        page.wait_for_timeout(1800)
+        for _ in range(2):
+            clicked = human_click_selector(
+                page,
+                'div[role="main"] div[role="button"]:has-text("View more comments"), '
+                'div[role="main"] span:has-text("View more comments"), '
+                'div[role="main"] div[role="button"]:has-text("View all comments"), '
+                'div[role="main"] span:has-text("View all comments")',
+                timeout_ms=1200,
+            )
+            if not clicked:
+                break
+            page.wait_for_timeout(random.randint(900, 1800))
     except Exception:
         pass
 
@@ -301,6 +409,40 @@ def extract_posts_from_page(page, group_url: str, max_scrolls: int = 4) -> list[
         log_live(f"DOM extraction warning on {group_url}: {exc}")
         return []
     return raw_posts or []
+
+
+def probe_page_reachability_and_tag(
+    page,
+    client,
+    fid: int,
+    page_url: str,
+    base_notes: str,
+    state: dict[str, Any],
+) -> bool | None:
+    """Opens a saved Page, probes for Message button/thread, tags notes + state so chatter ranks reachable first."""
+    try:
+        if not human_goto(page, page_url, reason="reachability_probe"):
+            return None
+        reach = probe_fb_reachability(page)
+        reachable = bool(reach.get("reachable_via_messenger"))
+        tag = "reachable" if reachable else "no_button"
+        reach_map = state.setdefault("fb_reachability", {})
+        key = page_url.lower().split("?")[0].rstrip("/")
+        reach_map[key] = {
+            "fid": fid,
+            "reachable": reachable,
+            "has_message_button": bool(reach.get("has_message_button")),
+            "existing_thread": bool(reach.get("existing_thread")),
+            "checked_at": datetime.now(timezone.utc).isoformat(),
+        }
+        if len(reach_map) > 200:
+            for old_key in list(reach_map.keys())[: len(reach_map) - 200]:
+                reach_map.pop(old_key, None)
+        note = f"{base_notes} | [fb_reachability:{tag}]"[:2000]
+        client.patch(f"/api/forwarders/{fid}", json={"notes": note}, timeout=15.0)
+        return reachable
+    except Exception:
+        return None
 
 
 def run_harvester(
@@ -362,12 +504,114 @@ def run_harvester(
     saved_leads: list[dict[str, Any]] = []
     errors: list[str] = []
     checkpoint_hit = False
+    source_metrics = _new_source_metrics()
+    rate_card_stats: dict[str, int] = {
+        "rate_card_candidates": 0,
+        "photos_opened": 0,
+        "rate_cards_downloaded": 0,
+        "rate_cards_ocr_ok": 0,
+        "rates_parsed": 0,
+        "skipped": 0,
+    }
+    rotation_idx = int(state.get("fb_query_rotation_idx") or 0)
+    source_rotation = int(state.get("fb_source_rotation") or 0)
+    query_bank = build_balanced_query_bank(queries, rotation_idx=rotation_idx)
+    group_queries = queries_for_source(query_bank, 0, source_rotation, 2)
+    page_queries = queries_for_source(query_bank, 1, source_rotation, 2)
+    post_queries = queries_for_source(query_bank, 2, source_rotation, 2)
+    ad_queries = queries_for_source(query_bank, 3, source_rotation, 2)
+    ad_query = ad_queries[source_rotation % len(ad_queries)] if ad_queries else "China to Philippines cargo DDP"
+    probe_budget = [REACHABILITY_PROBE_CAP]
+    rate_card_budget = fb_media.new_scan_budget()
+    post_scan_budget = [4]
+    stealth_triggered = False
+    pacer = HumanSessionPacer(max_actions=30, session_min_s=240.0, session_max_s=660.0, log_fn=log_live)
+    log_live(f"Balanced query bank ({len(query_bank)}): {query_bank}")
 
     with sync_playwright() as p:
         log_live(f"Connecting to open Chrome CDP at {cdp_url} ...")
         browser = p.chromium.connect_over_cdp(cdp_url, timeout=30000)
         ctx = browser.contexts[0]
         page = ctx.pages[0] if ctx.pages else ctx.new_page()
+        source_metrics["groups"]["queries"] = list(group_queries)
+        source_metrics["page_search"]["queries"] = list(page_queries)
+        source_metrics["search_posts"]["queries"] = list(post_queries)
+        source_metrics["ad_library"]["queries"] = [ad_query]
+
+        def _scan_current_page(
+            fid: int,
+            label: str,
+            source_kind: str,
+            src_url: str | None,
+            scope: str = "page",
+            max_photos: int = 2,
+        ) -> None:
+            nonlocal checkpoint_hit, stealth_triggered
+            if not fb_media.rate_card_scan_enabled():
+                return
+            try:
+                res = fb_media.scan_rate_cards_on_page(
+                    page,
+                    client,
+                    fid,
+                    label,
+                    scope=scope,
+                    max_photos=max_photos,
+                    stats=rate_card_stats,
+                    run_budget=rate_card_budget,
+                    log_fn=log_live,
+                    source_kind=source_kind,
+                    source_url=src_url,
+                    page_health=lambda p: fb_stealth_guard.check_page_health(p),
+                )
+                if res.get("reason") == "scan_disabled":
+                    log_live(f"  [RATE CARD] {label} scan skipped: flag off or endpoint disabled.")
+                if str(res.get("reason") or "").startswith("stealth_guard:"):
+                    guard_reason = fb_stealth_guard.guard_page(
+                        page, api_base=api_base, job="fb_group_harvester", log_fn=log_live
+                    )
+                    if guard_reason:
+                        stealth_triggered = True
+                        checkpoint_hit = True
+            except Exception as exc:
+                log_live(f"  [RATE CARD] {label} scan error: {exc}")
+
+        def _scan_post_url(fid: int, label: str, post_url: str, source_kind: str) -> None:
+            nonlocal checkpoint_hit, stealth_triggered
+            if not fb_media.rate_card_scan_enabled():
+                return
+            if post_scan_budget[0] <= 0 or not post_url or "facebook.com" not in post_url.lower():
+                return
+            if "/messages/" in post_url.lower() or "/messenger" in post_url.lower():
+                return
+            post_scan_budget[0] -= 1
+            if human_goto(page, post_url, reason="post_rate_card_scan"):
+                guard_reason = fb_stealth_guard.guard_page(
+                    page, api_base=api_base, job="fb_group_harvester", log_fn=log_live
+                )
+                if guard_reason:
+                    stealth_triggered = True
+                    checkpoint_hit = True
+                    return
+                try:
+                    human_scroll(page, steps=1, allow_scrollback=False)
+                    _scan_current_page(fid, label, source_kind, post_url, scope="post", max_photos=2)
+                finally:
+                    try:
+                        page.go_back(wait_until="domcontentloaded", timeout=15000)
+                        page.wait_for_timeout(700)
+                    except Exception:
+                        pass
+
+        def _guard_now() -> bool:
+            nonlocal checkpoint_hit, stealth_triggered
+            if fb_stealth_guard.guard_page(
+                page, api_base=api_base, job="fb_group_harvester", log_fn=log_live
+            ):
+                stealth_triggered = True
+                checkpoint_hit = True
+                return True
+            return False
 
         target_groups = [
             {"url": f"https://www.facebook.com/groups/{gid}/", "name": gname}
@@ -375,13 +619,20 @@ def run_harvester(
         ]
 
         # Optional extra group search via queries
-        for q in queries[:2]:
-            qs = str(httpx.QueryParams({"q": q}))
-            search_url = f"https://www.facebook.com/search/groups/?{qs}"
+        for q in group_queries:
+            if checkpoint_hit or not pacer.can_act():
+                if not pacer.can_act():
+                    log_live(f"  [PACING] Action/session budget spent ({pacer.actions} actions, {pacer.elapsed_s():.0f}s) — stopping discovery cleanly.")
+                break
             log_live(f"Searching FB Groups for query: {q}")
             try:
-                page.goto(search_url, wait_until="domcontentloaded", timeout=35000)
-                page.wait_for_timeout(3000)
+                human_search_facebook(page, q, surface="groups")
+                pacer.note_action()
+                page.wait_for_timeout(random.randint(900, 1800))
+                human_dwell(page, 1.5, 3.0)
+                human_scroll(page, steps=1, allow_scrollback=False)
+                if _guard_now():
+                    break
                 if detect_checkpoint(page):
                     checkpoint_hit = True
                     break
@@ -410,15 +661,20 @@ def run_harvester(
         # Source #1: Direct Facebook Business Pages Search (capped at 35% of max_leads so Groups/Posts/Ads all get slots!)
         page_lead_cap = max(1, int(max_leads * 0.35))
         if not checkpoint_hit and len(saved_leads) < page_lead_cap:
-            for q in queries[:2]:
-                if len(saved_leads) >= page_lead_cap:
+            for q in page_queries:
+                if checkpoint_hit or len(saved_leads) >= page_lead_cap:
                     break
-                qs = str(httpx.QueryParams({"q": q}))
-                pages_url = f"https://www.facebook.com/search/pages/?{qs}"
+                if not pacer.can_act():
+                    log_live(f"  [PACING] Action/session budget spent ({pacer.actions} actions, {pacer.elapsed_s():.0f}s) — stopping discovery cleanly.")
+                    break
                 log_live(f"Searching FB Business Pages (cap {page_lead_cap}/{max_leads}) for: {q}")
                 try:
-                    page.goto(pages_url, wait_until="domcontentloaded", timeout=40000)
-                    page.wait_for_timeout(3200)
+                    human_search_facebook(page, q, surface="pages")
+                    pacer.note_action()
+                    page.wait_for_timeout(random.randint(900, 1800))
+                    human_dwell(page, 1.5, 3.2)
+                    if _guard_now():
+                        break
                     if detect_checkpoint(page):
                         checkpoint_hit = True
                         break
@@ -457,13 +713,13 @@ def run_harvester(
                         if not is_valid_fb_freight_page_name(pname, purl):
                             log_live(f"  [SKIP IRRELEVANT PAGE] {pname} ({purl})")
                             continue
-                        modes = detect_air_lcl_modes(f"{pname} {q}") or "air"
+                        modes = detect_fb_service_modes(f"{pname} {q}")
                         payload = {
                             "company_name": pname[:200],
                             "website_url": purl,
                             "fb_page_id": pid_m.group(1) if pid_m else None,
-                            "service_modes": modes,
-                            "notes": f"FB Page Search: '{q}' | Modes: {modes}",
+                            "service_modes": modes or None,
+                            "notes": f"FB Page Search: '{q}' | Modes: {modes or 'unknown'}",
                             "queue_outreach": False,
                         }
                         try:
@@ -477,8 +733,34 @@ def run_harvester(
                                     known_keys.add(pid_key)
                                 state["known_keys"] = sorted(known_keys)
                                 save_state(state)
-                                log_live(f"  [SAVED FB PAGE #{fid}] {pname} | url={purl} | modes={modes}")
+                                log_live(f"  [SAVED FB PAGE #{fid}] {pname} | url={purl} | modes={modes or 'unknown'}")
                                 saved_leads.append({"id": fid, "company_name": pname, "post_url": purl, "group": f"FB Page Search: {q}"})
+                                _record_lead_metric(source_metrics, "page_search", modes)
+                                page_open_ok = False
+                                if probe_budget[0] > 0:
+                                    probe_budget[0] -= 1
+                                    reach = probe_page_reachability_and_tag(
+                                        page,
+                                        client,
+                                        fid,
+                                        purl,
+                                        f"FB Page Search: '{q}' | Modes: {modes or 'unknown'}",
+                                        state,
+                                    )
+                                    if _guard_now():
+                                        break
+                                    if reach is not None:
+                                        page_open_ok = True
+                                        _record_reachability_metric(source_metrics, "page_search", reach)
+                                        save_state(state)
+                                        log_live(f"    [REACHABILITY] {pname}: {'reachable' if reach else 'no_button'}")
+                                if fb_media.rate_card_scan_enabled():
+                                    if not page_open_ok and human_goto(page, purl, reason="rate_card_scan"):
+                                        page_open_ok = True
+                                    if page_open_ok:
+                                        _scan_current_page(fid, pname, "fb_page_photo", purl, scope="page", max_photos=3)
+                                    if _guard_now():
+                                        break
                         except Exception as exc:
                             errors.append(f"Save FB page {pname}: {exc}")
                 except Exception as exc:
@@ -487,18 +769,24 @@ def run_harvester(
         # Source #2: Facebook Search Posts (live Air/LCL rate-card posts with WA/Viber/PHP-CBM!)
         posts_lead_cap = max(page_lead_cap + 1, int(max_leads * 0.60))
         if not checkpoint_hit and len(saved_leads) < posts_lead_cap:
-            for q in queries[:2]:
-                if len(saved_leads) >= posts_lead_cap:
+            for q in post_queries:
+                if checkpoint_hit or len(saved_leads) >= posts_lead_cap:
                     break
-                sp_url = build_fb_search_posts_url(q)
+                if not pacer.can_act():
+                    log_live(f"  [PACING] Action/session budget spent ({pacer.actions} actions, {pacer.elapsed_s():.0f}s) — stopping discovery cleanly.")
+                    break
                 log_live(f"Searching FB Posts (live rate cards, cap {posts_lead_cap}/{max_leads}) for: {q}")
                 try:
-                    page.goto(sp_url, wait_until="domcontentloaded", timeout=40000)
-                    page.wait_for_timeout(3200)
+                    human_search_facebook(page, q, surface="posts")
+                    pacer.note_action()
+                    page.wait_for_timeout(random.randint(900, 1800))
+                    human_dwell(page, 1.5, 3.2)
+                    if _guard_now():
+                        break
                     if detect_checkpoint(page):
                         checkpoint_hit = True
                         break
-                    post_blocks = extract_posts_from_page(page, sp_url, max_scrolls=3)
+                    post_blocks = extract_posts_from_page(page, build_fb_search_posts_url(q), max_scrolls=3)
                     log_live(f"  Extracted {len(post_blocks)} FB Search Post blocks for '{q}'")
                     for post in post_blocks:
                         if len(saved_leads) >= posts_lead_cap:
@@ -527,7 +815,7 @@ def run_harvester(
                             dedupe_tokens.append(f"fb_id:{fb_page_id}")
                         if any(tok in known_keys for tok in dedupe_tokens):
                             continue
-                        modes = detect_air_lcl_modes(f"{author} {text} {q}") or "air,lcl"
+                        modes = detect_fb_service_modes(f"{author} {text} {q}")
                         payload = {
                             "company_name": author[:200],
                             "website_url": best_url,
@@ -537,8 +825,8 @@ def run_harvester(
                             "wechat_id": contacts["wechat"],
                             "phone_numbers": contacts.get("phones") or [],
                             "fb_page_id": fb_page_id,
-                            "service_modes": modes,
-                            "notes": f"FB Search Posts: '{q}' | Modes: {modes} | Snippet: {text[:220]}",
+                            "service_modes": modes or None,
+                            "notes": f"FB Search Posts: '{q}' | Modes: {modes or 'unknown'} | Snippet: {text[:220]}",
                             "queue_outreach": False,
                         }
                         try:
@@ -549,7 +837,8 @@ def run_harvester(
                                     known_keys.add(tok)
                                 state["known_keys"] = sorted(known_keys)
                                 save_state(state)
-                                log_live(f"  [SAVED FB POST #{fid}] {author} | WA={contacts['whatsapp']} | Viber={contacts.get('viber')} | modes={modes}")
+                                log_live(f"  [SAVED FB POST #{fid}] {author} | WA={contacts['whatsapp']} | Viber={contacts.get('viber')} | modes={modes or 'unknown'}")
+                                _record_lead_metric(source_metrics, "search_posts", modes)
                                 if contacts["has_rate_signal"]:
                                     try:
                                         client.post(
@@ -559,6 +848,29 @@ def run_harvester(
                                         )
                                     except Exception:
                                         pass
+                                if fb_media.rate_card_scan_enabled():
+                                    page_scanned = False
+                                    if probe_budget[0] > 0 and best_url and "/groups/" not in best_url.lower():
+                                        probe_budget[0] -= 1
+                                        reach = probe_page_reachability_and_tag(
+                                            page,
+                                            client,
+                                            fid,
+                                            best_url,
+                                            f"FB Search Posts: '{q}' | Modes: {modes or 'unknown'}",
+                                            state,
+                                        )
+                                        if reach is not None:
+                                            page_scanned = True
+                                            _record_reachability_metric(source_metrics, "search_posts", reach)
+                                            save_state(state)
+                                            _scan_current_page(fid, author, "fb_page_photo", best_url, scope="page", max_photos=2)
+                                        if _guard_now():
+                                            break
+                                    if not page_scanned and post_url:
+                                        _scan_post_url(fid, author, post_url, "fb_post_photo")
+                                    if _guard_now():
+                                        break
                                 saved_leads.append({"id": fid, "company_name": author, "post_url": post_url or best_url, "whatsapp": contacts["whatsapp"], "email": contacts["email"], "group": f"FB Search Posts: {q}"})
                         except Exception as exc:
                             errors.append(f"Save FB Search Post {author}: {exc}")
@@ -567,14 +879,17 @@ def run_harvester(
 
         # Source #3: Facebook Ad Library (active PH-targeted China->PH paying forwarders!)
         ads_lead_cap = max(posts_lead_cap + 1, int(max_leads * 0.80))
-        if not checkpoint_hit and len(saved_leads) < ads_lead_cap:
-            ad_query = queries[0] if queries else "China to Philippines cargo DDP"
+        if not checkpoint_hit and len(saved_leads) < ads_lead_cap and pacer.can_act():
             ad_url = build_fb_ad_library_url(ad_query)
             log_live(f"Searching FB Ad Library (active PH forwarder ads, cap {ads_lead_cap}/{max_leads}) for: {ad_query}")
             try:
-                page.goto(ad_url, wait_until="domcontentloaded", timeout=40000)
-                page.wait_for_timeout(3500)
-                if detect_checkpoint(page):
+                if not human_goto(page, ad_url, reason="ad_library"):
+                    raise RuntimeError("human_goto failed for Ad Library")
+                pacer.note_action()
+                human_dwell(page, 1.5, 3.2)
+                if _guard_now():
+                    pass
+                elif detect_checkpoint(page):
                     checkpoint_hit = True
                 else:
                     human_scroll(page, steps=2)
@@ -610,7 +925,7 @@ def run_harvester(
                         if pname.lower() in known_keys or purl_norm in known_keys or (pid_key and pid_key in known_keys):
                             continue
                         contacts = extract_post_contacts(snip)
-                        modes = detect_air_lcl_modes(f"{pname} {snip} {ad_query}") or "air,lcl"
+                        modes = detect_fb_service_modes(f"{pname} {snip} {ad_query}")
                         payload = {
                             "company_name": pname[:200],
                             "website_url": purl,
@@ -620,8 +935,8 @@ def run_harvester(
                             "wechat_id": contacts["wechat"],
                             "phone_numbers": contacts.get("phones") or [],
                             "fb_page_id": pid_m.group(1) if pid_m else None,
-                            "service_modes": modes,
-                            "notes": f"FB Ad Library (Active PH Ad): '{ad_query}' | Modes: {modes} | Snippet: {snip[:180]}",
+                            "service_modes": modes or None,
+                            "notes": f"FB Ad Library (Active PH Ad): '{ad_query}' | Modes: {modes or 'unknown'} | Snippet: {snip[:180]}",
                             "queue_outreach": False,
                         }
                         try:
@@ -634,7 +949,24 @@ def run_harvester(
                                     known_keys.add(pid_key)
                                 state["known_keys"] = sorted(known_keys)
                                 save_state(state)
-                                log_live(f"  [SAVED FB AD LEAD #{fid}] {pname} | url={purl} | modes={modes}")
+                                log_live(f"  [SAVED FB AD LEAD #{fid}] {pname} | url={purl} | modes={modes or 'unknown'}")
+                                _record_lead_metric(source_metrics, "ad_library", modes)
+                                if fb_media.rate_card_scan_enabled() and probe_budget[0] > 0 and "/groups/" not in purl.lower():
+                                    probe_budget[0] -= 1
+                                    reach = probe_page_reachability_and_tag(
+                                        page,
+                                        client,
+                                        fid,
+                                        purl,
+                                        f"FB Ad Library (Active PH Ad): '{ad_query}' | Modes: {modes or 'unknown'}",
+                                        state,
+                                    )
+                                    if reach is not None:
+                                        _record_reachability_metric(source_metrics, "ad_library", reach)
+                                        save_state(state)
+                                        _scan_current_page(fid, pname, "fb_page_photo", purl, scope="page", max_photos=2)
+                                    if _guard_now():
+                                        break
                                 saved_leads.append({"id": fid, "company_name": pname, "post_url": purl, "whatsapp": contacts["whatsapp"], "email": contacts["email"], "group": f"FB Ad Library: {ad_query}"})
                         except Exception as exc:
                             errors.append(f"Save FB Ad lead {pname}: {exc}")
@@ -643,15 +975,22 @@ def run_harvester(
 
         if not checkpoint_hit:
             for grp in target_groups:
-                if len(saved_leads) >= max_leads:
+                if checkpoint_hit or len(saved_leads) >= max_leads:
+                    break
+                if not pacer.can_act():
+                    log_live(f"  [PACING] Action/session budget spent ({pacer.actions} actions, {pacer.elapsed_s():.0f}s) — stopping discovery cleanly.")
                     break
                 if is_blocked_group(grp.get("name", ""), grp.get("url", "")):
                     log_live(f"Skipping blocked/off-lane group: {grp['name']}")
                     continue
                 log_live(f"Scanning group: {grp['name']} ({grp['url']})")
                 try:
-                    page.goto(grp["url"], wait_until="domcontentloaded", timeout=35000)
-                    page.wait_for_timeout(3200)
+                    if not human_goto(page, grp["url"], reason="group_scan"):
+                        raise RuntimeError("human_goto failed for group")
+                    pacer.note_action()
+                    human_dwell(page, 1.5, 3.0)
+                    if _guard_now():
+                        break
                     if detect_checkpoint(page):
                         checkpoint_hit = True
                         break
@@ -691,7 +1030,7 @@ def run_harvester(
                             if (author_url and "/groups/" not in author_url.lower())
                             else (post_url or author_url or grp["url"])
                         )
-                        modes = detect_air_lcl_modes(f"{author} {text}")
+                        modes = detect_fb_service_modes(f"{author} {text}")
                         pm = re.search(r"profile\.php\?id=(\d+)", best_url)
                         fb_page_id = pm.group(1) if pm else None
                         if fb_page_id:
@@ -728,6 +1067,7 @@ def run_harvester(
                                 log_live(
                                     f"  [SAVED LIVE #{fid}] {author} | WA={contacts['whatsapp']} | Email={contacts['email']}"
                                 )
+                                _record_lead_metric(source_metrics, "groups", modes)
 
                                 # If post contains rates/terms, immediately parse via Qwen 3.8 Flash!
                                 if contacts["has_rate_signal"]:
@@ -745,6 +1085,7 @@ def run_harvester(
                                         log_live(
                                             f"    -> Qwen extracted live score={pinfo.get('compliance_score')}/100 state={pinfo.get('state')}"
                                         )
+                                _scan_post_url(fid, author, post_url, "fb_group_photo")
 
                                 saved_leads.append(
                                     {
@@ -760,6 +1101,7 @@ def run_harvester(
                             errors.append(f"API save failed for {author}: {exc}")
                 except Exception as exc:
                     errors.append(f"Group {grp['url']}: {exc}")
+                pacer.after_page(page)
 
         if checkpoint_hit:
             record_flight_event(
@@ -779,12 +1121,39 @@ def run_harvester(
         pause_dt = (datetime.now(timezone.utc) + timedelta(hours=24)).isoformat()
         state["account_pause_until"] = pause_dt
         save_state(state)
-        log_live(f"CHECKPOINT DETECTED — paused account for 24h until {pause_dt}")
-        send_telegram_alert(
-            api_base,
-            "FACEBOOK CHECKPOINT DETECTED — 24h PAUSE",
-            f"FB Group Harvester hit a checkpoint/login wall. Paused until {pause_dt}. Please check Chrome manually.",
+        log_live(f"CHECKPOINT DETECTED — paused account until {pause_dt}")
+        if not stealth_triggered:
+            send_telegram_alert(
+                api_base,
+                "FACEBOOK CHECKPOINT DETECTED — 24h PAUSE",
+                f"FB Group Harvester hit a checkpoint/login wall. Paused until {pause_dt}. Please check Chrome manually.",
+            )
+
+    mode_mix_total = {"air": 0, "lcl": 0, "fcl": 0, "mixed": 0, "unknown": 0}
+    source_summary: dict[str, dict[str, Any]] = {}
+    for src_name, sm in source_metrics.items():
+        source_summary[src_name] = {
+            "queries": sm.get("queries", []),
+            "leads": sm.get("leads", 0),
+            "reachable": sm.get("reachable", 0),
+            "no_button": sm.get("no_button", 0),
+            "mode_mix": dict(sm.get("mode_mix", {})),
+        }
+        for mk, mv in (sm.get("mode_mix") or {}).items():
+            if mk in mode_mix_total:
+                mode_mix_total[mk] += int(mv)
+        log_live(
+            f"[SOURCE-METRICS] {src_name}: leads={sm.get('leads', 0)} reachable={sm.get('reachable', 0)} "
+            f"no_button={sm.get('no_button', 0)} modes={sm.get('mode_mix', {})} queries={sm.get('queries', [])}"
         )
+    log_live(
+        f"[RUN-METRICS] total_leads={len(saved_leads)} mode_mix={mode_mix_total} "
+        f"reachable={sum(v['reachable'] for v in source_summary.values())} "
+        f"no_button={sum(v['no_button'] for v in source_summary.values())} "
+        f"rate_cards={rate_card_stats} dms_sent=0"
+    )
+    state["fb_source_rotation"] = source_rotation + 1
+    save_state(state)
 
     report = {
         "run_id": run_id,
@@ -794,7 +1163,10 @@ def run_harvester(
         "forwarders_saved": len(saved_leads),
         "forwarders_with_email_or_wa": sum(1 for x in saved_leads if x.get("email") or x.get("whatsapp")),
         "messages_drafted_or_sent": 0,
-        "rate_cards_downloaded": 0,
+        "rate_cards_downloaded": rate_card_stats["rate_cards_downloaded"],
+        "rate_card_stats": rate_card_stats,
+        "source_metrics": source_summary,
+        "mode_mix": mode_mix_total,
         "checkpoint_hit": checkpoint_hit,
         "findings": [
             f"Saved {len(saved_leads)} new forwarders in real time across {len(groups_scanned)} Facebook groups."
