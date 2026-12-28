@@ -1,5 +1,7 @@
 # AirFreight Agent (FreightAgent PH)
 
+> **Portfolio Note:** Built as part of internal e-commerce and operations automation tooling (originally committed under company dev account `homecartelmarketing-lgtm`, mirrored here for portfolio review).
+
 **Autonomous China-to-Philippines Airfreight & LCL Sea DDP Forwarder Sourcing, Negotiation, and Quote Comparison Agent.**
 
 AirFreight Agent discovers China-to-Philippines freight forwarders across Facebook, Alibaba, and web search, conducts human-paced multi-channel outreach and follow-ups, parses text, screenshots, PDFs, and spreadsheets into structured rate cards using multimodal AI, collects China & Philippines warehouse details automatically, and exports ranked Excel comparisons with real-time Telegram alerts.
